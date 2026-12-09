@@ -1,0 +1,83 @@
+{
+  "cameras": {
+    "grocery_main": {
+      "name": "Kamera 1 — Market Ana Reyon & Kasa",
+      "mode": "market",
+      "video_file": "grocery-store.mp4",
+      "max_frames": 320,
+      "frame_stride": 2,
+      "door_line": {
+        "enabled": true,
+        "name": "Giris Kapisi",
+        "start": [0.05, 0.88],
+        "end": [0.95, 0.88],
+        "in_direction": "left",
+        "color_hex": "#f59e0b"
+      },
+      "zones": [
+        {
+          "id": "fresh_produce",
+          "name": "Taze Meyve & Sebze Reyonu",
+          "category": "Taze Gida",
+          "zone_type": "market",
+          "color_hex": "#10b981",
+          "capacity_alert": 4,
+          "polygon": [[0.02, 0.25], [0.46, 0.25], [0.46, 0.92], [0.02, 0.92]]
+        },
+        {
+          "id": "beverages_snacks",
+          "name": "Icecek & Atistirmalik Reyonu",
+          "category": "Icecek & Atistirmalik",
+          "zone_type": "market",
+          "color_hex": "#3b82f6",
+          "capacity_alert": 4,
+          "polygon": [[0.48, 0.20], [0.96, 0.20], [0.96, 0.72], [0.48, 0.72]]
+        },
+        {
+          "id": "checkout_corridor",
+          "name": "Kasa & Gecis Koridoru",
+          "category": "Kasa Kuyrugu",
+          "zone_type": "market",
+          "color_hex": "#f59e0b",
+          "capacity_alert": 3,
+          "polygon": [[0.48, 0.72], [0.96, 0.72], [0.96, 0.96], [0.48, 0.96]]
+        }
+      ]
+    },
+    "store_aisle": {
+      "name": "Kamera 2 — Kafe Salon, Bar (Dislama) & Masa Analitigi",
+      "mode": "cafe",
+      "video_file": "store-aisle-detection.mp4",
+      "max_frames": 320,
+      "frame_stride": 2,
+      "door_line": {
+        "enabled": true,
+        "name": "Giris Kapisi",
+        "start": [0.52, 0.88],
+        "end": [0.95, 0.88],
+        "in_direction": "left",
+        "color_hex": "#f59e0b"
+      },
+      "zones": [
+        {
+          "id": "coffee_bar",
+          "name": "Kahve Bari (Personel Dislama)",
+          "category": "Bar",
+          "zone_type": "exclusion",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 0,
+          "polygon": [[0.04, 0.18], [0.48, 0.18], [0.48, 0.88], [0.04, 0.88]]
+        },
+        {
+          "id": "grab_and_go",
+          "name": "Masa 1 & Oturma Alani",
+          "category": "Sicak Icecek",
+          "zone_type": "table",
+          "color_hex": "#10b981",
+          "capacity_alert": 4,
+          "polygon": [[0.52, 0.18], [0.96, 0.18], [0.96, 0.88], [0.52, 0.88]]
+        }
+      ]
+    }
+  }
+}

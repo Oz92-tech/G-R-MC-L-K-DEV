@@ -1,0 +1,9 @@
+rfdetr>=1.13.0
+trackers>=2.7.0
+supervision>=0.25.0
+lap>=0.5.12
+opencv-python>=4.10.0
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.12
+imageio-ffmpeg>=0.5.1

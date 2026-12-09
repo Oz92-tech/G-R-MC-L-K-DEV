@@ -1,0 +1,842 @@
+{
+  "cameras": {
+    "grocery_main": {
+      "name": "Kamera 1 — Market Ana Reyon & Kasa",
+      "mode": "market",
+      "video_file": "grocery-store.mp4",
+      "max_frames": 320,
+      "frame_stride": 2,
+      "door_line": {
+        "enabled": true,
+        "name": "Giris Kapisi",
+        "start": [
+          0.05,
+          0.88
+        ],
+        "end": [
+          0.95,
+          0.88
+        ],
+        "in_direction": "left",
+        "color_hex": "#f59e0b"
+      },
+      "zones": [
+        {
+          "id": "konserve_ve_baharat",
+          "name": "Konserve ve Baharat",
+          "category": "Genel",
+          "zone_type": "market",
+          "color_hex": "#10b981",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.0052,
+              0.253
+            ],
+            [
+              0.2748,
+              0.2922
+            ],
+            [
+              0.2852,
+              0.9916
+            ],
+            [
+              0.0026,
+              0.9754
+            ]
+          ]
+        },
+        {
+          "id": "makarna",
+          "name": "Makarna",
+          "category": "Genel",
+          "zone_type": "market",
+          "color_hex": "#f59e0b",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.665,
+              0.3582
+            ],
+            [
+              0.9722,
+              0.0697
+            ],
+            [
+              0.9514,
+              0.9422
+            ],
+            [
+              0.6805,
+              0.656
+            ]
+          ]
+        },
+        {
+          "id": "konserve_ve_paketli_r_n",
+          "name": "Konserve ve paketli urun",
+          "category": "Genel",
+          "zone_type": "market",
+          "color_hex": "#3b82f6",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.3033,
+              0.1814
+            ],
+            [
+              0.5159,
+              0.4122
+            ],
+            [
+              0.5159,
+              0.6292
+            ],
+            [
+              0.4148,
+              0.9662
+            ],
+            [
+              0.3396,
+              0.9962
+            ]
+          ]
+        }
+      ]
+    },
+    "store_aisle": {
+      "name": "Kamera 2 — Kafe Salon, Bar (Dislama) & Masa Analitigi",
+      "mode": "cafe",
+      "video_file": "store-aisle-detection.mp4",
+      "max_frames": 320,
+      "frame_stride": 2,
+      "door_line": {
+        "enabled": true,
+        "name": "Giris Kapisi",
+        "start": [
+          0.52,
+          0.88
+        ],
+        "end": [
+          0.95,
+          0.88
+        ],
+        "in_direction": "left",
+        "color_hex": "#f59e0b"
+      },
+      "zones": [
+        {
+          "id": "coffee_bar",
+          "name": "Kahve Bari (Personel Dislama)",
+          "category": "Bar",
+          "zone_type": "exclusion",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 0,
+          "polygon": [
+            [
+              0.04,
+              0.18
+            ],
+            [
+              0.48,
+              0.18
+            ],
+            [
+              0.48,
+              0.88
+            ],
+            [
+              0.04,
+              0.88
+            ]
+          ]
+        },
+        {
+          "id": "grab_and_go",
+          "name": "Masa 1 & Oturma Alani",
+          "category": "Sicak Icecek",
+          "zone_type": "table",
+          "color_hex": "#10b981",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.52,
+              0.18
+            ],
+            [
+              0.96,
+              0.18
+            ],
+            [
+              0.96,
+              0.88
+            ],
+            [
+              0.52,
+              0.88
+            ]
+          ]
+        }
+      ]
+    },
+    "live_screen_capture": {
+      "name": "Canli Kafe Akisi (V1 GPU)",
+      "mode": "cafe",
+      "video_file": "live:browser_capture",
+      "max_frames": 240,
+      "frame_stride": 2,
+      "door_line": null,
+      "zones": [
+        {
+          "id": "auto_table_1",
+          "name": "Masa 1",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#10b981",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.1908,
+              0.2236
+            ],
+            [
+              0.309,
+              0.2236
+            ],
+            [
+              0.309,
+              0.442
+            ],
+            [
+              0.1908,
+              0.442
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_2",
+          "name": "Masa 2",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#06b6d4",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.346,
+              0.1994
+            ],
+            [
+              0.565,
+              0.1994
+            ],
+            [
+              0.565,
+              0.3753
+            ],
+            [
+              0.346,
+              0.3753
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_3",
+          "name": "Masa 3",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#3b82f6",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.4571,
+              0.2073
+            ],
+            [
+              0.5596,
+              0.2073
+            ],
+            [
+              0.5596,
+              0.2742
+            ],
+            [
+              0.4571,
+              0.2742
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_4",
+          "name": "Masa 4",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#f59e0b",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.0281,
+              0.2592
+            ],
+            [
+              0.2518,
+              0.2592
+            ],
+            [
+              0.2518,
+              0.5403
+            ],
+            [
+              0.0281,
+              0.5403
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_5",
+          "name": "Masa 5",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#ec4899",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.3421,
+              0.366
+            ],
+            [
+              0.488,
+              0.366
+            ],
+            [
+              0.488,
+              0.516
+            ],
+            [
+              0.3421,
+              0.516
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_6",
+          "name": "Masa 6",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#14b8a6",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.2113,
+              0.3988
+            ],
+            [
+              0.5965,
+              0.3988
+            ],
+            [
+              0.5965,
+              0.7031
+            ],
+            [
+              0.2113,
+              0.7031
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_7",
+          "name": "Masa 7",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#6366f1",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.4095,
+              0.3498
+            ],
+            [
+              0.6066,
+              0.3498
+            ],
+            [
+              0.6066,
+              0.4329
+            ],
+            [
+              0.4095,
+              0.4329
+            ]
+          ]
+        },
+        {
+          "id": "auto_staff_bar",
+          "name": "Bar / Personel",
+          "category": "Personel",
+          "zone_type": "exclusion",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 0,
+          "polygon": [
+            [
+              0.8153,
+              0.3644
+            ],
+            [
+              0.9181,
+              0.3644
+            ],
+            [
+              0.9181,
+              0.6844
+            ],
+            [
+              0.8153,
+              0.6844
+            ]
+          ]
+        }
+      ],
+      "settings": {
+        "rfdetr_variant": "small",
+        "conf_threshold": 0.35,
+        "service_wait_alert_sec": 300.0,
+        "min_session_for_clean_sec": 60.0,
+        "occupy_debounce_sec": 2.0,
+        "vacate_debounce_sec": 3.0,
+        "queue_wait_alert_sec": 120.0,
+        "queue_abandon_min_sec": 20.0,
+        "browse_min_sec": 4.0,
+        "browse_max_speed_norm": 0.08,
+        "hud_mode": "clean",
+        "tracking_anchor": "head",
+        "dynamic_queue_enabled": true,
+        "queue_distance_norm": 0.9,
+        "checkout_anchor": [
+          0.4574,
+          0.3488
+        ],
+        "expected_table_dwell_sec": 1800.0
+      }
+    },
+    "custom_cafe_angle18_4min": {
+      "name": "Kafe Test Kamerasi",
+      "mode": "cafe",
+      "video_file": "custom_cafe_angle18_4min.mp4",
+      "max_frames": 240,
+      "frame_stride": 2,
+      "zones": [
+        {
+          "id": "ortak_uzun_masa",
+          "name": "ORTAK UZUN MASA",
+          "category": "Oturma Alani",
+          "zone_type": "table",
+          "color_hex": "#10b981",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.0506,
+              0.6001
+            ],
+            [
+              0.2294,
+              0.5078
+            ],
+            [
+              0.2489,
+              0.494
+            ],
+            [
+              0.6896,
+              0.9371
+            ],
+            [
+              0.1218,
+              0.9948
+            ]
+          ]
+        },
+        {
+          "id": "masa_2",
+          "name": "Masa 2",
+          "category": "Oturma Alani",
+          "zone_type": "table",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.5613,
+              0.7022
+            ],
+            [
+              0.8801,
+              0.9168
+            ],
+            [
+              0.9255,
+              0.6675
+            ],
+            [
+              0.687,
+              0.5106
+            ]
+          ]
+        },
+        {
+          "id": "masa_3",
+          "name": "Masa 3",
+          "category": "Oturma Alani",
+          "zone_type": "table",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.3318,
+              0.476
+            ],
+            [
+              0.3863,
+              0.3767
+            ],
+            [
+              0.5055,
+              0.4552
+            ],
+            [
+              0.5276,
+              0.5152
+            ],
+            [
+              0.477,
+              0.5544
+            ],
+            [
+              0.3759,
+              0.5313
+            ]
+          ]
+        },
+        {
+          "id": "masa_4",
+          "name": "Masa 4",
+          "category": "Oturma Alani",
+          "zone_type": "table",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.5289,
+              0.439
+            ],
+            [
+              0.6092,
+              0.2705
+            ],
+            [
+              0.7803,
+              0.2936
+            ],
+            [
+              0.7,
+              0.499
+            ],
+            [
+              0.6157,
+              0.596
+            ],
+            [
+              0.5353,
+              0.5567
+            ]
+          ]
+        }
+      ],
+      "door_line": null
+    },
+    "demo_cafe_waiter_order": {
+      "name": "Demo — cafe_waiter_order",
+      "mode": "cafe",
+      "video_file": "cafe_waiter_order.mp4",
+      "max_frames": 240,
+      "frame_stride": 2,
+      "zones": [],
+      "settings": {
+        "rfdetr_variant": "small",
+        "conf_threshold": 0.35,
+        "service_wait_alert_sec": 300.0,
+        "min_session_for_clean_sec": 60.0,
+        "occupy_debounce_sec": 4.0,
+        "vacate_debounce_sec": 6.0,
+        "queue_wait_alert_sec": 120.0,
+        "queue_abandon_min_sec": 20.0,
+        "browse_min_sec": 4.0,
+        "browse_max_speed_norm": 0.08
+      }
+    },
+    "custom_market_checkout_aisle_cctv": {
+      "name": "Kafe Test Kamerasi",
+      "mode": "market",
+      "video_file": "custom_market_checkout_aisle_cctv.mp4",
+      "max_frames": 240,
+      "frame_stride": 2,
+      "zones": [
+        {
+          "id": "auto_market_floor",
+          "name": "Musteri / Reyon Alani",
+          "category": "Reyon & Kuyruk",
+          "zone_type": "market",
+          "color_hex": "#10b981",
+          "capacity_alert": 4,
+          "polygon": [
+            [
+              0.15,
+              0.14
+            ],
+            [
+              0.96,
+              0.14
+            ],
+            [
+              0.96,
+              0.94
+            ],
+            [
+              0.15,
+              0.94
+            ]
+          ]
+        },
+        {
+          "id": "auto_checkout_staff",
+          "name": "Kasa / Personel Alani",
+          "category": "Kasa Personeli",
+          "zone_type": "exclusion",
+          "color_hex": "#8b5cf6",
+          "capacity_alert": 0,
+          "polygon": [
+            [
+              0.0392,
+              0.1618
+            ],
+            [
+              0.1216,
+              0.1618
+            ],
+            [
+              0.1216,
+              0.6682
+            ],
+            [
+              0.0392,
+              0.6682
+            ]
+          ]
+        }
+      ],
+      "door_line": {
+        "enabled": true,
+        "name": "Otomatik Giris Cizgisi",
+        "start": [
+          0.1224,
+          0.88
+        ],
+        "end": [
+          0.8824,
+          0.88
+        ],
+        "in_direction": "left",
+        "color_hex": "#f59e0b"
+      },
+      "settings": {
+        "rfdetr_variant": "small",
+        "conf_threshold": 0.35,
+        "service_wait_alert_sec": 300.0,
+        "min_session_for_clean_sec": 60.0,
+        "occupy_debounce_sec": 2.0,
+        "vacate_debounce_sec": 3.0,
+        "queue_wait_alert_sec": 120.0,
+        "queue_abandon_min_sec": 20.0,
+        "browse_min_sec": 4.0,
+        "browse_max_speed_norm": 0.08,
+        "hud_mode": "clean",
+        "tracking_anchor": "head",
+        "dynamic_queue_enabled": true,
+        "queue_distance_norm": 0.9,
+        "checkout_anchor": [
+          0.1716,
+          0.415
+        ]
+      }
+    },
+    "custom_cafe_customers_tables": {
+      "name": "Kafe Test Kamerasi",
+      "mode": "cafe",
+      "video_file": "custom_cafe_customers_tables.mp4",
+      "max_frames": 240,
+      "frame_stride": 2,
+      "zones": [
+        {
+          "id": "auto_table_1",
+          "name": "Masa 1",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#10b981",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.5132,
+              0.2744
+            ],
+            [
+              0.6612,
+              0.2744
+            ],
+            [
+              0.6612,
+              0.405
+            ],
+            [
+              0.5132,
+              0.405
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_2",
+          "name": "Masa 2",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#06b6d4",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.487,
+              0.4024
+            ],
+            [
+              0.6752,
+              0.4024
+            ],
+            [
+              0.6752,
+              0.5139
+            ],
+            [
+              0.487,
+              0.5139
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_3",
+          "name": "Masa 3",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#3b82f6",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.4869,
+              0.5015
+            ],
+            [
+              0.7617,
+              0.5015
+            ],
+            [
+              0.7617,
+              0.7034
+            ],
+            [
+              0.4869,
+              0.7034
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_4",
+          "name": "Masa 4",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#f59e0b",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.475,
+              0.671
+            ],
+            [
+              0.7518,
+              0.671
+            ],
+            [
+              0.7518,
+              0.98
+            ],
+            [
+              0.475,
+              0.98
+            ]
+          ]
+        },
+        {
+          "id": "auto_table_5",
+          "name": "Masa 5",
+          "category": "Otomatik Masa",
+          "zone_type": "table",
+          "color_hex": "#ec4899",
+          "capacity_alert": 6,
+          "polygon": [
+            [
+              0.6629,
+              0.5594
+            ],
+            [
+              0.961,
+              0.5594
+            ],
+            [
+              0.961,
+              0.98
+            ],
+            [
+              0.6629,
+              0.98
+            ]
+          ]
+        }
+      ],
+      "door_line": {
+        "enabled": true,
+        "name": "Otomatik Giris Cizgisi",
+        "start": [
+          0.1893,
+          0.12
+        ],
+        "end": [
+          0.4434,
+          0.12
+        ],
+        "in_direction": "right",
+        "color_hex": "#f59e0b"
+      },
+      "settings": {
+        "rfdetr_variant": "small",
+        "conf_threshold": 0.35,
+        "service_wait_alert_sec": 300.0,
+        "min_session_for_clean_sec": 60.0,
+        "occupy_debounce_sec": 2.0,
+        "vacate_debounce_sec": 3.0,
+        "queue_wait_alert_sec": 120.0,
+        "queue_abandon_min_sec": 20.0,
+        "browse_min_sec": 4.0,
+        "browse_max_speed_norm": 0.08,
+        "hud_mode": "clean",
+        "tracking_anchor": "head",
+        "dynamic_queue_enabled": true,
+        "queue_distance_norm": 0.9,
+        "checkout_anchor": null
+      }
+    }
+  }
+}

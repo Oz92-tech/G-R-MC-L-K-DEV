@@ -1,0 +1,46 @@
+# Python & virtual environments
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node / Next.js
+frontend_saas/node_modules/
+frontend_saas/.next/
+frontend_saas/out/
+frontend_saas/*.tsbuildinfo
+
+# Secrets & environment files
+.env
+.env.*
+!.env.example
+auth.json
+*.key
+*.pem
+
+# Local runtime DB, generated outputs, large videos & model weights
+data/processed/*
+!data/processed/.gitkeep
+data/raw/*.mp4
+data/raw/*.avi
+data/raw/*.mov
+data/raw/*.mkv
+data/raw/*.webm
+weights/
+*.db
+*.db-wal
+*.db-shm
+*.pt
+*.pth
+*.onnx
+*.engine
+
+# OS / IDE noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
