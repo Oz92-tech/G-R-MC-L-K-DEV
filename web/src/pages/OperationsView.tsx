@@ -1,8 +1,14 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import type { SensorHubSnapshot, SpatialSnapshot } from "../api/client";
+import {
+  api,
+  type AnalysisJobStatus,
+  type SensorHubSnapshot,
+  type SpatialSnapshot,
+} from "../api/client";
 import { DigitalTwinCanvas } from "../components/canvas/DigitalTwinCanvas";
 import { TimelinePlayer } from "../components/canvas/TimelinePlayer";
 import { DetailMetricCard } from "../components/ui/DetailMetricCard";
+import { JobProgressBanner } from "../components/ui/JobProgressBanner";
 import { KpiSparklineCard } from "../components/ui/KpiSparklineCard";
 import { fmt2, fmtTime, fmtTry } from "../utils/format";
 
@@ -12,6 +18,7 @@ interface OperationsViewProps {
   showStats: boolean;
   isStreaming: boolean;
   onCleanTable: (tableId: string) => void;
+  onReanalyzed?: () => void;
 }
 
 export function OperationsView({
@@ -20,6 +27,7 @@ export function OperationsView({
   showStats,
   isStreaming,
   onCleanTable,
+  onReanalyzed,
 }: OperationsViewProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -30,6 +38,10 @@ export function OperationsView({
   const [heatScope, setHeatScope] = useState<"cumulative" | "window">("cumulative");
   const [activeIdx, setActiveIdx] = useState(0);
   const [isPlaying, setIsPlaying] = useState(false);
+  const [fpsChoice, setFpsChoice] = useState<number>(0);
+  const [fpsBusy, setFpsBusy] = useState(false);
+  const [activeJob, setActiveJob] = useState<AnalysisJobStatus | null>(null);
+  const [cancellingJob, setCancellingJob] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const timeline = snapshot.timeline || [];
@@ -40,7 +52,43 @@ export function OperationsView({
     setActiveIdx(0);
     setIsPlaying(false);
     setShowVideoBg(Boolean(snapshot.video_url || isStreaming));
+    api
+      .getSettings(snapshot.camera_id)
+      .then((s) => setFpsChoice(s.analysis_fps ?? 0))
+      .catch(() => setFpsChoice(0));
   }, [snapshot.camera_id, snapshot.video_url, isStreaming]);
+
+  async function applyVideoFps() {
+    if (!snapshot.has_source_video || fpsBusy) return;
+    setFpsBusy(true);
+    setCancellingJob(false);
+    try {
+      const current = await api.getSettings(snapshot.camera_id);
+      await api.saveSettings(snapshot.camera_id, { ...current, analysis_fps: fpsChoice });
+      const job = await api.startReanalyze(snapshot.camera_id);
+      setActiveJob(job);
+      const poll = window.setInterval(async () => {
+        try {
+          const st = await api.getJob(job.job_id);
+          setActiveJob(st);
+          if (st.status !== "running") {
+            window.clearInterval(poll);
+            setFpsBusy(false);
+            setCancellingJob(false);
+            if (st.status === "completed") {
+              onReanalyzed?.();
+              setTimeout(() => setActiveJob(null), 1500);
+            }
+          }
+        } catch {
+          window.clearInterval(poll);
+          setFpsBusy(false);
+        }
+      }, 450);
+    } catch {
+      setFpsBusy(false);
+    }
+  }
 
   // When live webcam/RTSP stream is active, keep timeline playhead locked to the latest incoming second
   useEffect(() => {
@@ -246,8 +294,36 @@ export function OperationsView({
               <div style={{ fontWeight: 700, fontSize: "14px", color: "#111827" }}>
                 Görsel Analiz &amp; Kayıt Oynatıcı
               </div>
-              <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                {snapshot.processed_frames} işlenen kare · {fmt2(snapshot.effective_fps)} FPS · KVKK Blur
+              <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap", marginTop: "3px" }}>
+                <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
+                  {snapshot.processed_frames} işlenen kare · {fmt2(snapshot.effective_fps)} FPS · KVKK Blur
+                </span>
+                {snapshot.has_source_video && !isStreaming && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+                    <select
+                      class="select-ctrl"
+                      style={{ width: "auto", height: "26px", fontSize: "11px", padding: "0 8px" }}
+                      value={fpsChoice}
+                      onChange={(e) => setFpsChoice(Number((e.target as HTMLSelectElement).value))}
+                      title="Bu video için saniyede işlenecek kare sayısı"
+                    >
+                      <option value={0}>FPS: Otomatik</option>
+                      <option value={1}>1 FPS</option>
+                      <option value={2}>2 FPS</option>
+                      <option value={4}>4 FPS</option>
+                      <option value={8}>8 FPS</option>
+                    </select>
+                    <button
+                      type="button"
+                      class="btn btn-sm btn-outline"
+                      style={{ height: "26px", padding: "0 8px", fontSize: "11px" }}
+                      disabled={fpsBusy}
+                      onClick={applyVideoFps}
+                    >
+                      {fpsBusy ? "İşleniyor..." : "↻ Uygula"}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -297,6 +373,17 @@ export function OperationsView({
             </div>
           </div>
 
+          {activeJob && (
+            <JobProgressBanner
+              job={activeJob}
+              cancelling={cancellingJob}
+              onCancel={async () => {
+                setCancellingJob(true);
+                await api.cancelJob(activeJob.job_id).catch(() => {});
+              }}
+            />
+          )}
+
           <DigitalTwinCanvas
             snapshot={snapshot}
             showVideoBg={showVideoBg}
@@ -305,6 +392,7 @@ export function OperationsView({
             showTwinOverlay={showTwinOverlay}
             heatScope={heatScope}
             isStreaming={isStreaming}
+            isPlaying={isPlaying}
             videoRef={videoRef}
             timeline={timeline}
             activeIdx={safeIdx}

@@ -1,38 +1,38 @@
 /* Catalox-inspired Daylight SaaS Design System — Modular Surface, Border & Shadow Tokens */
 :root {
-  --bg-canvas: #F7F8FA;
-  --bg-well: #F2F4F8;
+  --bg-canvas: #EBF0F6;
+  --bg-well: #DFE6F0;
   --bg-surface: #FFFFFF;
-  --bg-subtle: #F8FAFC;
-  --bg-pill: #F3F4F6;
+  --bg-subtle: #F1F5F9;
+  --bg-pill: #E8EEF5;
 
-  --border-subtle: #EAECEF;
-  --border-strong: #DCE0E8;
-  --divider: #F1F3F6;
+  --border-subtle: #CBD5E1;
+  --border-strong: #94A3B8;
+  --divider: #DCE3EE;
 
-  --text-primary: #111827;
-  --text-secondary: #4B5563;
-  --text-muted: #6B7280;
-  --text-faint: #9CA3AF;
+  --text-primary: #0F172A;
+  --text-secondary: #334155;
+  --text-muted: #526074;
+  --text-faint: #7C8B9E;
 
   --accent-indigo: #4B5882;
-  --accent-indigo-hover: #3C476B;
-  --accent-indigo-soft: #EEF1F8;
+  --accent-indigo-hover: #384469;
+  --accent-indigo-soft: #E8EDF7;
 
   --emerald: #10B981;
-  --emerald-text: #059669;
-  --emerald-bg: #ECFDF5;
+  --emerald-text: #047857;
+  --emerald-bg: #E6FAF2;
 
-  --amber: #D97706;
-  --amber-bg: #FFFBEB;
+  --amber: #B45309;
+  --amber-bg: #FEF3C7;
 
   --coral: #EF4444;
-  --coral-text: #DC2626;
-  --coral-bg: #FEF2F2;
+  --coral-text: #B91C1C;
+  --coral-bg: #FEE2E2;
 
-  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 12px rgba(15, 23, 42, 0.025);
-  --shadow-card-hover: 0 2px 5px rgba(15, 23, 42, 0.06), 0 10px 24px rgba(15, 23, 42, 0.045);
-  --shadow-float: 0 8px 24px rgba(15, 23, 42, 0.09), 0 2px 6px rgba(15, 23, 42, 0.04);
+  --shadow-card: 0 1px 3px rgba(15, 23, 42, 0.09), 0 6px 18px rgba(15, 23, 42, 0.07);
+  --shadow-card-hover: 0 3px 8px rgba(15, 23, 42, 0.12), 0 12px 26px rgba(15, 23, 42, 0.09);
+  --shadow-float: 0 12px 32px rgba(15, 23, 42, 0.16), 0 4px 10px rgba(15, 23, 42, 0.08);
 
   --radius-xl: 18px;
   --radius-card: 14px;
@@ -78,8 +78,12 @@ body {
   }
 }
 
-/* Left Sidebar */
+/* Left Sidebar — Pinned Sticky to Viewport so Bottom Settings Never Moves */
 .sidebar {
+  position: sticky;
+  top: 0;
+  height: 100vh;
+  overflow-y: auto;
   background: var(--bg-surface);
   border-right: 1px solid var(--border-subtle);
   padding: 18px 14px;
@@ -87,6 +91,13 @@ body {
   flex-direction: column;
   justify-content: space-between;
   gap: 20px;
+}
+
+@media (max-width: 960px) {
+  .sidebar {
+    position: static;
+    height: auto;
+  }
 }
 
 .brand-row {
@@ -365,15 +376,16 @@ body {
 
 .surface-card {
   background: var(--bg-surface);
-  border: 1px solid var(--border-subtle);
+  border: 1.5px solid var(--border-subtle);
   border-radius: var(--radius-card);
   box-shadow: var(--shadow-card);
-  transition: box-shadow 0.16s ease, border-color 0.16s ease;
+  transition: box-shadow 0.16s ease, border-color 0.16s ease, transform 0.14s ease;
 }
 
 .surface-card.interactive:hover {
   box-shadow: var(--shadow-card-hover);
   border-color: var(--border-strong);
+  transform: translateY(-1px);
 }
 
 /* Filter & Segmented Toolbar */
@@ -577,10 +589,29 @@ body {
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(15, 23, 42, 0.36);
+  background: rgba(15, 23, 42, 0.42);
   backdrop-filter: blur(3px);
   display: grid;
   place-items: center;
   z-index: 60;
   padding: 16px;
+}
+
+@media print {
+  .sidebar,
+  .topbar,
+  .page-header .btn,
+  .page-header .toggle-pill {
+    display: none !important;
+  }
+  .app-shell {
+    display: block !important;
+  }
+  body {
+    background: #FFFFFF !important;
+  }
+  .surface-card {
+    box-shadow: none !important;
+    break-inside: avoid;
+  }
 }

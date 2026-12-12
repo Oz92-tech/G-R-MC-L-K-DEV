@@ -112,6 +112,15 @@ pub fn init_db(path: &Path) -> Result<()> {
     Ok(())
 }
 
+pub fn delete_camera(db_path: &Path, camera_id: &str) -> Result<bool> {
+    let conn = open_db(db_path)?;
+    let n1 = conn.execute("DELETE FROM camera_runs WHERE camera_id = ?1", params![camera_id])?;
+    let n2 = conn.execute("DELETE FROM camera_layouts WHERE camera_id = ?1", params![camera_id])?;
+    let _ = conn.execute("DELETE FROM pos_transactions WHERE camera_id = ?1", params![camera_id]);
+    let _ = conn.execute("DELETE FROM pos_uploads WHERE camera_id = ?1", params![camera_id]);
+    Ok(n1 > 0 || n2 > 0)
+}
+
 pub fn save_snapshot(db_path: &Path, snap: &SpatialAnalyticsSnapshot) -> Result<()> {
     let conn = open_db(db_path)?;
     let json = serde_json::to_string(snap)?;

@@ -73,9 +73,6 @@ export function KpiSparklineCard({
           </span>
           <span style={{ fontSize: "12.5px", fontWeight: 600, color: "#374151" }}>{title}</span>
         </div>
-        <span style={{ color: "#9CA3AF", fontWeight: 700, letterSpacing: "1px", fontSize: "12px" }}>
-          ···
-        </span>
       </div>
 
       <div>
@@ -112,17 +109,25 @@ export function KpiSparklineCard({
       <div style={{ position: "relative", marginTop: "2px" }}>
         <svg
           viewBox={`0 0 ${w} ${h}`}
-          style={{ width: "100%", height: "52px", overflow: "visible" }}
+          preserveAspectRatio="none"
+          style={{ width: "100%", height: "52px", overflow: "visible", display: "block" }}
           onMouseLeave={() => setHoverIdx(null)}
         >
           <defs>
             <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0%" stop-color={strokeColor} stop-opacity="0.20" />
+              <stop offset="0%" stop-color={strokeColor} stop-opacity="0.22" />
               <stop offset="100%" stop-color={strokeColor} stop-opacity="0.0" />
             </linearGradient>
           </defs>
           <path d={dArea} fill={`url(#${gradId})`} />
-          <path d={dLine} fill="none" stroke={strokeColor} stroke-width="1.8" stroke-linecap="round" />
+          <path
+            d={dLine}
+            fill="none"
+            stroke={strokeColor}
+            stroke-width="2"
+            stroke-linecap="round"
+            vector-effect="non-scaling-stroke"
+          />
           {coords.map((pt, idx) => (
             <rect
               key={idx}

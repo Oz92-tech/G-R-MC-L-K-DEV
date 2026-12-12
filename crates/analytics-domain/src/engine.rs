@@ -288,8 +288,8 @@ impl SpatialSession {
                 head_boxes,
                 queue_chains: m_sum.dynamic_queue.active_chains_norm,
             });
-            if self.timeline.len() > 600 {
-                let drain_n = self.timeline.len() - 600;
+            if self.timeline.len() > 900 {
+                let drain_n = self.timeline.len() - 900;
                 self.timeline.drain(0..drain_n);
             }
         }

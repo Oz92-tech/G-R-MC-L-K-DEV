@@ -244,6 +244,20 @@ export interface SensorHubSnapshot {
   recent_actions: Record<string, unknown>[];
 }
 
+export interface AnalysisJobStatus {
+  job_id: string;
+  camera_id: string;
+  camera_name: string;
+  status: "running" | "completed" | "cancelled" | "failed";
+  current_frame: number;
+  total_frames: number;
+  progress_pct: number;
+  elapsed_sec: number;
+  estimated_total_sec: number;
+  remaining_sec: number;
+  error?: string | null;
+}
+
 export interface PosSummaryReport {
   source: "csv" | "none" | "demo";
   total_orders: number;
@@ -283,6 +297,10 @@ export const api = {
   listCameras: async () => (await reqJson<{ cameras: CameraListItem[] }>("/api/v1/cameras")).cameras,
   getCamera: (id: string, demoMode = false) =>
     reqJson<SpatialSnapshot>(`/api/v1/cameras/${encodeURIComponent(id)}?demo_mode=${demoMode}`),
+  deleteCamera: (id: string) =>
+    reqJson<{ deleted: boolean; camera_id: string }>(`/api/v1/cameras/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
   seedDemo: (profile: BusinessProfile) =>
     reqJson<SpatialSnapshot>("/api/v1/cameras/demo-seed", {
       method: "POST",
@@ -315,8 +333,30 @@ export const api = {
     reqJson<SpatialSnapshot>(`/api/v1/cameras/${encodeURIComponent(camId)}/reanalyze`, {
       method: "POST",
     }),
+  startReanalyze: (camId: string) =>
+    reqJson<AnalysisJobStatus>(`/api/v1/cameras/${encodeURIComponent(camId)}/reanalyze/start`, {
+      method: "POST",
+    }),
   uploadVideo: (form: FormData) =>
     reqJson<SpatialSnapshot>("/api/v1/analyze", { method: "POST", body: form }),
+  startAnalyzeUpload: (form: FormData) =>
+    reqJson<AnalysisJobStatus>("/api/v1/analyze/start", { method: "POST", body: form }),
+  getJob: (jobId: string) =>
+    reqJson<AnalysisJobStatus>(`/api/v1/jobs/${encodeURIComponent(jobId)}`),
+  cancelJob: (jobId: string) =>
+    reqJson<AnalysisJobStatus>(`/api/v1/jobs/${encodeURIComponent(jobId)}/cancel`, {
+      method: "POST",
+    }),
+  detectKvkkHeads: async (blob: Blob): Promise<[number, number, number, number][]> => {
+    const res = await fetch("/api/v1/kvkk/detect-heads", {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg" },
+      body: blob,
+    });
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.head_boxes || [];
+  },
   listRawVideos: async () =>
     (await reqJson<{ videos: string[] }>("/api/v1/live/raw-videos")).videos,
   liveStatus: () =>

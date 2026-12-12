@@ -1,6 +1,6 @@
 import type { RefObject } from "preact";
-import { useEffect, useRef } from "preact/hooks";
-import type { SpatialSnapshot, TableStatus, TimelinePoint } from "../../api/client";
+import { useEffect, useRef, useState } from "preact/hooks";
+import { api, type SpatialSnapshot, type TableStatus, type TimelinePoint } from "../../api/client";
 import { fmt2, fmtTime } from "../../utils/format";
 
 interface DigitalTwinCanvasProps {
@@ -11,6 +11,7 @@ interface DigitalTwinCanvasProps {
   showTwinOverlay: boolean;
   heatScope: "cumulative" | "window";
   isStreaming: boolean;
+  isPlaying?: boolean;
   videoRef?: RefObject<HTMLVideoElement>;
   timeline?: TimelinePoint[];
   activeIdx?: number;
@@ -33,6 +34,7 @@ export function DigitalTwinCanvas({
   showTwinOverlay,
   heatScope,
   isStreaming,
+  isPlaying = false,
   videoRef,
   timeline = [],
   activeIdx = 0,
@@ -43,6 +45,63 @@ export function DigitalTwinCanvas({
 }: DigitalTwinCanvasProps) {
   const bust = encodeURIComponent(snapshot.updated_at);
   const heatCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const [liveHeadBoxes, setLiveHeadBoxes] = useState<[number, number, number, number][] | null>(null);
+
+  // On-demand real-time KVKK head tracking during playback of long sparse-sampled videos (< 0.8 FPS)
+  useEffect(() => {
+    const isLongSparseVideo =
+      showVideoBg &&
+      showKvkkBlur &&
+      !isStreaming &&
+      Boolean(snapshot.video_url) &&
+      snapshot.effective_fps < 0.8;
+
+    if (!isLongSparseVideo || !isPlaying) {
+      setLiveHeadBoxes(null);
+      return;
+    }
+
+    const canvas = document.createElement("canvas");
+    canvas.width = 384;
+    canvas.height = 216;
+    const ctx = canvas.getContext("2d");
+    let busy = false;
+    let disposed = false;
+
+    const tick = () => {
+      if (busy || disposed || !ctx) return;
+      const vid = videoRef?.current;
+      if (!vid || vid.paused || vid.readyState < 2) return;
+      busy = true;
+      ctx.drawImage(vid, 0, 0, canvas.width, canvas.height);
+      canvas.toBlob(
+        (blob) => {
+          if (!blob || disposed) {
+            busy = false;
+            return;
+          }
+          api
+            .detectKvkkHeads(blob)
+            .then((boxes) => {
+              if (!disposed) setLiveHeadBoxes(boxes);
+            })
+            .catch(() => {})
+            .finally(() => {
+              busy = false;
+            });
+        },
+        "image/jpeg",
+        0.68
+      );
+    };
+
+    tick();
+    const timer = window.setInterval(tick, 420);
+    return () => {
+      disposed = true;
+      window.clearInterval(timer);
+    };
+  }, [showVideoBg, showKvkkBlur, isStreaming, isPlaying, snapshot.camera_id, snapshot.video_url, snapshot.effective_fps]);
 
   const hasDynamicFootpoints = timeline.some(
     (pt) => pt.footpoints && pt.footpoints.length > 0
@@ -228,7 +287,9 @@ export function DigitalTwinCanvas({
               overflow: "hidden",
             }}
           >
-            {(activePoint?.head_boxes && activePoint.head_boxes.length > 0
+            {(liveHeadBoxes !== null
+              ? liveHeadBoxes
+              : activePoint?.head_boxes && activePoint.head_boxes.length > 0
               ? activePoint.head_boxes
               : activeFootpoints.map(
                   ([fx, fy]): [number, number, number, number] => [

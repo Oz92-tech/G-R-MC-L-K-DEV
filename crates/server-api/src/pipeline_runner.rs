@@ -24,7 +24,7 @@ use vision_core::video_io::{
 };
 
 use crate::db::{self, StoredLayout};
-use crate::state::{AppState, LiveSessionControl, LiveStreamStatus};
+use crate::state::{AnalysisJobEntry, AppState, LiveSessionControl, LiveStreamStatus};
 
 /// Run batch MP4 video analysis in Rust (zero Python runtime!).
 pub fn run_video_file_analysis(
@@ -34,6 +34,29 @@ pub fn run_video_file_analysis(
     camera_name: &str,
     profile: BusinessProfile,
     max_frames: u32,
+) -> Result<SpatialAnalyticsSnapshot> {
+    run_video_file_analysis_tracked(
+        state,
+        video_path,
+        camera_id,
+        camera_name,
+        profile,
+        max_frames,
+        None,
+        false,
+    )
+}
+
+/// Tracked video analysis with real frame-by-frame progress, ETA, and zero-trace cancellation.
+pub fn run_video_file_analysis_tracked(
+    state: &AppState,
+    video_path: &Path,
+    camera_id: &str,
+    camera_name: &str,
+    profile: BusinessProfile,
+    max_frames: u32,
+    job: Option<Arc<AnalysisJobEntry>>,
+    delete_raw_on_cancel: bool,
 ) -> Result<SpatialAnalyticsSnapshot> {
     let existing = db::get_layout(&state.db_path, camera_id)?;
     let (mut regions, door_line, settings) = match existing {
@@ -83,8 +106,48 @@ pub fn run_video_file_analysis(
 
     let mut first_anonymized: Option<RgbFrame> = None;
     let t0 = Instant::now();
+    let expected_total: u32 = if use_keyframe_seek {
+        long_samples
+    } else {
+        match duration_sec {
+            Some(d) => ((d * sample_fps).ceil() as u32).clamp(1, 900),
+            None => max_frames.clamp(120, 480),
+        }
+    };
 
+    if let Some(j) = &job {
+        let mut st = j.status.write();
+        st.total_frames = expected_total;
+        st.current_frame = 0;
+        st.progress_pct = 0.0;
+    }
+
+    let mut cancelled = false;
     {
+        let mut update_job_progress = |done: u32| {
+            if let Some(j) = &job {
+                let elapsed = t0.elapsed().as_secs_f32().max(0.01);
+                let total = expected_total.max(done.max(1));
+                let pct = ((done as f32 / total as f32) * 100.0).clamp(0.0, 99.5);
+                let avg_per = elapsed / (done.max(1) as f32);
+                let est_total = avg_per * (total as f32);
+                let rem = (est_total - elapsed).max(0.0);
+                let snap_val = {
+                    let mut st = j.status.write();
+                    st.current_frame = done;
+                    st.total_frames = total;
+                    st.progress_pct = (pct * 10.0).round() / 10.0;
+                    st.elapsed_sec = (elapsed * 10.0).round() / 10.0;
+                    st.estimated_total_sec = (est_total * 10.0).round() / 10.0;
+                    st.remaining_sec = (rem * 10.0).round() / 10.0;
+                    serde_json::to_value(&*st).ok()
+                };
+                if let Some(v) = snap_val {
+                    state.broadcast_event("job_progress", v);
+                }
+            }
+        };
+
         let mut process_raw_frame =
             |mut frame: RgbFrame, t_sec: f32, dt_sec: f32, record_point: bool| {
                 let all_dets: Vec<Detection> = if need_auto_layout {
@@ -149,29 +212,68 @@ pub fn run_video_file_analysis(
             );
 
             for i in 0..num_samples {
+                if job
+                    .as_ref()
+                    .is_some_and(|j| j.cancel_flag.load(Ordering::Relaxed))
+                {
+                    cancelled = true;
+                    break;
+                }
                 let t_sec = ((i as f32) * step_sec).min((total_dur - 0.5).max(0.0));
                 if let Some(frame) = read_frame_at_timestamp(&src_str, t_sec, target_w, target_h) {
                     process_raw_frame(frame, t_sec, step_sec, true);
                 }
+                update_job_progress(i + 1);
             }
         } else {
             let mut reader = FfmpegFrameReader::open(&src_str, target_w, target_h, sample_fps)?;
             let frame_limit = match duration_sec {
-                Some(d) => ((d * sample_fps).ceil() as u32 + 12).min(600),
+                Some(d) => ((d * sample_fps).ceil() as u32 + 12).min(900),
                 None => max_frames.clamp(120, 480),
             };
             let dt_sec = 1.0 / sample_fps.max(0.1);
             let mut idx = 0u32;
 
             while idx < frame_limit {
+                if job
+                    .as_ref()
+                    .is_some_and(|j| j.cancel_flag.load(Ordering::Relaxed))
+                {
+                    cancelled = true;
+                    break;
+                }
                 let Some(frame) = reader.read_next() else {
                     break;
                 };
                 let t_sec = (idx as f32) * dt_sec;
                 process_raw_frame(frame, t_sec, dt_sec, true);
                 idx += 1;
+                update_job_progress(idx);
             }
         }
+    }
+
+    // Zero-trace cleanup if user cancelled processing
+    if cancelled {
+        if delete_raw_on_cancel {
+            let _ = std::fs::remove_file(video_path);
+            let _ = std::fs::remove_file(state.processed_dir.join(format!("snapshot_{}.jpg", camera_id)));
+            let _ = std::fs::remove_file(state.processed_dir.join(format!("heatmap_{}.png", camera_id)));
+            state.latest_jpegs.write().remove(camera_id);
+            let _ = db::delete_camera(&state.db_path, camera_id);
+        }
+        if let Some(j) = &job {
+            let snap_val = {
+                let mut st = j.status.write();
+                st.status = "cancelled".to_string();
+                st.remaining_sec = 0.0;
+                serde_json::to_value(&*st).ok()
+            };
+            if let Some(v) = snap_val {
+                state.broadcast_event("job_progress", v);
+            }
+        }
+        anyhow::bail!("Islem kullanici tarafindan iptal edildi.");
     }
     let frames_count = sampled_steps.len() as u32;
 
@@ -270,6 +372,23 @@ pub fn run_video_file_analysis(
     let snapshot = session.snapshot(&pos_sum.source, rev, pos_sum.active_hours);
     db::save_snapshot(&state.db_path, &snapshot)?;
     state.broadcast_event("camera_updated", serde_json::to_value(&snapshot)?);
+    if let Some(j) = &job {
+        let elapsed_final = (t0.elapsed().as_secs_f32() * 10.0).round() / 10.0;
+        let snap_val = {
+            let mut st = j.status.write();
+            st.status = "completed".to_string();
+            st.current_frame = frames_count;
+            st.total_frames = frames_count.max(st.total_frames);
+            st.progress_pct = 100.0;
+            st.elapsed_sec = elapsed_final;
+            st.estimated_total_sec = elapsed_final;
+            st.remaining_sec = 0.0;
+            serde_json::to_value(&*st).ok()
+        };
+        if let Some(v) = snap_val {
+            state.broadcast_event("job_progress", v);
+        }
+    }
     Ok(snapshot)
 }
 

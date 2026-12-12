@@ -44,6 +44,26 @@ impl Default for LiveStreamStatus {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AnalysisJobStatus {
+    pub job_id: String,
+    pub camera_id: String,
+    pub camera_name: String,
+    pub status: String, // "running" | "completed" | "cancelled" | "failed"
+    pub current_frame: u32,
+    pub total_frames: u32,
+    pub progress_pct: f32,
+    pub elapsed_sec: f32,
+    pub estimated_total_sec: f32,
+    pub remaining_sec: f32,
+    pub error: Option<String>,
+}
+
+pub struct AnalysisJobEntry {
+    pub status: RwLock<AnalysisJobStatus>,
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
 pub struct LiveSessionControl {
     pub stop_flag: Arc<AtomicBool>,
     pub session: Arc<Mutex<SpatialSession>>,
@@ -61,6 +81,7 @@ pub struct AppState {
     pub live_status: RwLock<LiveStreamStatus>,
     pub live_control: RwLock<Option<LiveSessionControl>>,
     pub latest_jpegs: RwLock<HashMap<String, Vec<u8>>>,
+    pub jobs: RwLock<HashMap<String, Arc<AnalysisJobEntry>>>,
     pub ws_tx: broadcast::Sender<String>,
     sys: Mutex<System>,
 }
@@ -94,6 +115,7 @@ impl AppState {
             live_status: RwLock::new(LiveStreamStatus::default()),
             live_control: RwLock::new(None),
             latest_jpegs: RwLock::new(HashMap::new()),
+            jobs: RwLock::new(HashMap::new()),
             ws_tx,
             sys: Mutex::new(System::new().map_err(|e| anyhow::anyhow!("{e}"))?),
         });

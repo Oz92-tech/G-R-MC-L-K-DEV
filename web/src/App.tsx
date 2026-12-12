@@ -197,7 +197,7 @@ export function App() {
               <span class="nav-btn-left">
                 <span>⚡</span> Sensör Füzyon Hub
               </span>
-              <span class="nav-count">{sensors?.nodes.length ?? 4}</span>
+              <span class="nav-count">2</span>
             </button>
             <button
               class={`nav-btn ${page === "pos" ? "active" : ""}`}
@@ -258,6 +258,22 @@ export function App() {
               )}
             </select>
 
+            {selectedId && (
+              <button
+                class="btn btn-sm btn-danger-soft"
+                title="Seçili kamerayı ve analiz kayıtlarını sil"
+                onClick={async () => {
+                  if (!confirm(`"${snapshot?.camera_name || selectedId}" kaydını silmek istiyor musunuz?`)) {
+                    return;
+                  }
+                  await api.deleteCamera(selectedId);
+                  await refreshAll("");
+                }}
+              >
+                Sil
+              </button>
+            )}
+
             {liveRunningId && (
               <button
                 class="btn btn-sm btn-danger-soft"
@@ -292,13 +308,22 @@ export function App() {
               )}
 
               {selectedId && (
-                <a
-                  class="btn btn-outline"
-                  href={`/api/v1/reports/daily-export?camera_id=${encodeURIComponent(selectedId)}`}
-                  download
-                >
-                  ↓ Gün Sonu CSV
-                </a>
+                <>
+                  <a
+                    class="btn btn-outline"
+                    href={`/api/v1/reports/daily-export?camera_id=${encodeURIComponent(selectedId)}`}
+                    download
+                  >
+                    ↓ Gün Sonu CSV
+                  </a>
+                  <button
+                    class="btn btn-outline"
+                    onClick={() => window.print()}
+                    title="Mevcut ekranı PDF olarak kaydet veya yazdır"
+                  >
+                    Yazdır / PDF
+                  </button>
+                </>
               )}
 
               <button
@@ -354,16 +379,22 @@ export function App() {
               showStats={showStats}
               isStreaming={liveRunningId === snapshot.camera_id}
               onCleanTable={handleCleanTable}
+              onReanalyzed={() => refreshAll(snapshot.camera_id)}
             />
           )}
 
-          {snapshot && page === "setup" && (
-            <SpatialSetupView
-              cameraId={snapshot.camera_id}
-              snapshotUrl={`${snapshot.snapshot_url}?t=${encodeURIComponent(snapshot.updated_at)}`}
-              onSaved={() => refreshAll(snapshot.camera_id)}
-            />
-          )}
+          {page === "setup" &&
+            (snapshot ? (
+              <SpatialSetupView
+                cameraId={snapshot.camera_id}
+                snapshotUrl={`${snapshot.snapshot_url}?t=${encodeURIComponent(snapshot.updated_at)}`}
+                onSaved={() => refreshAll(snapshot.camera_id)}
+              />
+            ) : (
+              <div class="surface-card" style={{ padding: "28px", textAlign: "center", color: "var(--text-muted)" }}>
+                Poligon düzenlemek için önce bir video yükleyin veya üst bardan bir kamera seçin.
+              </div>
+            ))}
 
           {page === "sensors" && (
             <SensorHubView

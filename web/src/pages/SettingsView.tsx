@@ -1,5 +1,6 @@
 import { useEffect, useState } from "preact/hooks";
-import { api, type AnalyticsSettings, type HealthInfo } from "../api/client";
+import { api, type AnalysisJobStatus, type AnalyticsSettings, type HealthInfo } from "../api/client";
+import { JobProgressBanner } from "../components/ui/JobProgressBanner";
 
 interface SettingsViewProps {
   cameraId: string;
@@ -11,6 +12,8 @@ export function SettingsView({ cameraId, onSaved }: SettingsViewProps) {
   const [settings, setSettings] = useState<AnalyticsSettings | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [activeJob, setActiveJob] = useState<AnalysisJobStatus | null>(null);
+  const [cancelling, setCancelling] = useState(false);
 
   useEffect(() => {
     if (!cameraId) return;
@@ -30,21 +33,43 @@ export function SettingsView({ cameraId, onSaved }: SettingsViewProps) {
   async function save(andReanalyze = false) {
     if (!settings || !cameraId) return;
     setBusy(true);
+    setCancelling(false);
     setMsg(null);
     try {
       const saved = await api.saveSettings(cameraId, settings);
       setSettings(saved);
       if (andReanalyze) {
-        setMsg("Ayarlar kaydedildi, video yeni kare hızıyla yeniden analiz ediliyor...");
-        await api.reanalyze(cameraId);
-        setMsg("✓ Ayarlar uygulandı ve video yeni parametrelerle yeniden analiz edildi.");
+        const job = await api.startReanalyze(cameraId);
+        setActiveJob(job);
+        const poll = window.setInterval(async () => {
+          try {
+            const st = await api.getJob(job.job_id);
+            setActiveJob(st);
+            if (st.status !== "running") {
+              window.clearInterval(poll);
+              setBusy(false);
+              setCancelling(false);
+              if (st.status === "completed") {
+                setMsg("✓ Ayarlar uygulandı ve video yeni parametrelerle yeniden analiz edildi.");
+                onSaved();
+              } else if (st.status === "cancelled") {
+                setMsg("Yeniden analiz iptal edildi — önceki kayıt korundu.");
+              } else {
+                setMsg(st.error || "Yeniden analiz başarısız.");
+              }
+            }
+          } catch {
+            window.clearInterval(poll);
+            setBusy(false);
+          }
+        }, 450);
       } else {
         setMsg("✓ Ayarlar kaydedildi ve aktif oturuma uygulandı.");
+        onSaved();
+        setBusy(false);
       }
-      onSaved();
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Ayarlar kaydedilemedi.");
-    } finally {
       setBusy(false);
     }
   }
@@ -130,6 +155,17 @@ export function SettingsView({ cameraId, onSaved }: SettingsViewProps) {
             <option value="body">Tüm Gövde (Açık koridorlar için)</option>
           </select>
         </div>
+
+        {activeJob && (
+          <JobProgressBanner
+            job={activeJob}
+            cancelling={cancelling}
+            onCancel={async () => {
+              setCancelling(true);
+              await api.cancelJob(activeJob.job_id).catch(() => {});
+            }}
+          />
+        )}
 
         {msg && (
           <div
@@ -238,7 +274,7 @@ export function SettingsView({ cameraId, onSaved }: SettingsViewProps) {
               />
             </div>
             <p style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "4px", lineHeight: 1.4 }}>
-              <strong>Market modu:</strong> Kasa sırasındaki ortalama bekleme süresi bu değeri aştığında sistem <em>"Ek Kasa Aç"</em> önerisi verir.
+              <strong>Market modu:</strong> Kasa sırasındaki ortalama bekleme süresi bu değeri aştığında sistem yüksek bekleme uyarısı kaydeder.
             </p>
           </div>
 

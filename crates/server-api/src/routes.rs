@@ -21,10 +21,10 @@ use vision_core::privacy::decode_jpeg;
 
 use crate::db::{self, StoredLayout};
 use crate::pipeline_runner::{
-    apply_sensor_packet, run_video_file_analysis, seed_demo_scenario, start_live_worker,
-    stop_live_worker,
+    apply_sensor_packet, run_video_file_analysis, run_video_file_analysis_tracked,
+    seed_demo_scenario, start_live_worker, stop_live_worker,
 };
-use crate::state::AppState;
+use crate::state::{AnalysisJobEntry, AnalysisJobStatus, AppState};
 
 type ApiResult<T> = Result<T, (StatusCode, Json<serde_json::Value>)>;
 
@@ -37,7 +37,10 @@ pub fn build_api_router() -> Router<Arc<AppState>> {
         .route("/api/v1/health", get(get_health))
         .route("/api/v1/cameras", get(get_cameras))
         .route("/api/v1/cameras/demo-seed", post(post_demo_seed))
-        .route("/api/v1/cameras/{id}", get(get_camera_detail))
+        .route(
+            "/api/v1/cameras/{id}",
+            get(get_camera_detail).delete(delete_camera_handler),
+        )
         .route("/api/v1/cameras/{id}/layout", get(get_layout).put(put_layout))
         .route(
             "/api/v1/cameras/{id}/settings",
@@ -48,8 +51,16 @@ pub fn build_api_router() -> Router<Arc<AppState>> {
             post(post_clean_table),
         )
         .route("/api/v1/cameras/{id}/reanalyze", post(post_reanalyze))
+        .route(
+            "/api/v1/cameras/{id}/reanalyze/start",
+            post(post_reanalyze_start),
+        )
         .route("/api/v1/cameras/{id}/snapshot", get(get_snapshot_jpg))
         .route("/api/v1/analyze", post(post_analyze_upload))
+        .route("/api/v1/analyze/start", post(post_analyze_start))
+        .route("/api/v1/jobs/{job_id}", get(get_job_status))
+        .route("/api/v1/jobs/{job_id}/cancel", post(post_job_cancel))
+        .route("/api/v1/kvkk/detect-heads", post(post_kvkk_detect_heads))
         .route("/api/v1/live/raw-videos", get(get_raw_videos))
         .route("/api/v1/live/status", get(get_live_status))
         .route("/api/v1/live/start", post(post_live_start))
@@ -135,6 +146,23 @@ async fn get_camera_detail(
         }
     }
     Ok(Json(serde_json::to_value(snap).unwrap()))
+}
+
+async fn delete_camera_handler(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    if let Some(prev) = db::get_snapshot(&st.db_path, &id).ok().flatten() {
+        if prev.has_source_video && !prev.source_video.is_empty() {
+            let _ = std::fs::remove_file(st.raw_dir.join(&prev.source_video));
+        }
+    }
+    let _ = std::fs::remove_file(st.processed_dir.join(format!("snapshot_{}.jpg", id)));
+    let _ = std::fs::remove_file(st.processed_dir.join(format!("heatmap_{}.png", id)));
+    st.latest_jpegs.write().remove(&id);
+    let deleted = db::delete_camera(&st.db_path, &id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    Ok(Json(serde_json::json!({ "deleted": deleted, "camera_id": id })))
 }
 
 async fn get_layout(
@@ -358,6 +386,7 @@ async fn post_analyze_upload(
 
     let mut camera_name = "Yuklenen Kamera".to_string();
     let mut profile = BusinessProfile::Cafe;
+    let mut analysis_fps = 0.0f32;
     let mut file_name = "upload.mp4".to_string();
     let tmp_id = Uuid::new_v4().simple().to_string();
     let tmp_path = st.raw_dir.join(format!(".tmp_upload_{}.part", tmp_id));
@@ -381,6 +410,15 @@ async fn post_analyze_upload(
                 if let Ok(t) = field.text().await {
                     if t.trim().eq_ignore_ascii_case("market") {
                         profile = BusinessProfile::Market;
+                    }
+                }
+            }
+            "analysis_fps" => {
+                if let Ok(t) = field.text().await {
+                    if let Ok(v) = t.trim().parse::<f32>() {
+                        if v.is_finite() && (0.0..=12.0).contains(&v) {
+                            analysis_fps = v;
+                        }
                     }
                 }
             }
@@ -437,6 +475,22 @@ async fn post_analyze_upload(
         return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
     }
 
+    if analysis_fps > 0.0 {
+        let mut init_settings = AnalyticsSettings::default();
+        init_settings.analysis_fps = analysis_fps;
+        let _ = db::save_layout(
+            &st.db_path,
+            &StoredLayout {
+                camera_id: camera_id.clone(),
+                camera_name: camera_name.clone(),
+                profile,
+                regions: Vec::new(),
+                door_line: None,
+                settings: init_settings,
+            },
+        );
+    }
+
     let snap = tokio::task::spawn_blocking(move || {
         run_video_file_analysis(&st, &dest_path, &camera_id, &camera_name, profile, 240)
     })
@@ -445,6 +499,303 @@ async fn post_analyze_upload(
     .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
 
     Ok(Json(serde_json::to_value(snap).unwrap()))
+}
+
+async fn post_analyze_start(
+    State(st): State<Arc<AppState>>,
+    mut multipart: Multipart,
+) -> ApiResult<Json<serde_json::Value>> {
+    use std::sync::atomic::AtomicBool;
+    use tokio::io::AsyncWriteExt;
+
+    let mut camera_name = "Yuklenen Kamera".to_string();
+    let mut profile = BusinessProfile::Cafe;
+    let mut analysis_fps = 0.0f32;
+    let mut file_name = "upload.mp4".to_string();
+    let tmp_id = Uuid::new_v4().simple().to_string();
+    let tmp_path = st.raw_dir.join(format!(".tmp_upload_{}.part", tmp_id));
+    let mut total_written: u64 = 0;
+
+    while let Some(mut field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "camera_name" => {
+                if let Ok(t) = field.text().await {
+                    if !t.trim().is_empty() {
+                        camera_name = t.trim().to_string();
+                    }
+                }
+            }
+            "profile" | "mode" => {
+                if let Ok(t) = field.text().await {
+                    if t.trim().eq_ignore_ascii_case("market") {
+                        profile = BusinessProfile::Market;
+                    }
+                }
+            }
+            "analysis_fps" => {
+                if let Ok(t) = field.text().await {
+                    if let Ok(v) = t.trim().parse::<f32>() {
+                        if v.is_finite() && (0.0..=12.0).contains(&v) {
+                            analysis_fps = v;
+                        }
+                    }
+                }
+            }
+            "file" => {
+                if let Some(fn_str) = field.file_name() {
+                    file_name = fn_str.to_string();
+                }
+                let mut out_file = tokio::fs::File::create(&tmp_path)
+                    .await
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                while let Some(chunk) = field
+                    .chunk()
+                    .await
+                    .map_err(|e| api_err(StatusCode::BAD_REQUEST, e.to_string()))?
+                {
+                    out_file
+                        .write_all(&chunk)
+                        .await
+                        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+                    total_written += chunk.len() as u64;
+                }
+                out_file
+                    .flush()
+                    .await
+                    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+            }
+            _ => {}
+        }
+    }
+
+    if total_written == 0 {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(api_err(StatusCode::BAD_REQUEST, "Video dosyasi eksik veya bos."));
+    }
+
+    let stem: String = std::path::Path::new(&file_name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("cam")
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' })
+        .take(20)
+        .collect();
+    let ext = std::path::Path::new(&file_name)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mp4");
+    let uid = &Uuid::new_v4().simple().to_string()[..6];
+    let camera_id = format!("cam_{}_{}", stem.trim_matches('_'), uid);
+    let dest_name = format!("{}.{}", camera_id, ext);
+    let dest_path = st.raw_dir.join(&dest_name);
+    if let Err(e) = std::fs::rename(&tmp_path, &dest_path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()));
+    }
+
+    if analysis_fps > 0.0 {
+        let mut init_settings = AnalyticsSettings::default();
+        init_settings.analysis_fps = analysis_fps;
+        let _ = db::save_layout(
+            &st.db_path,
+            &StoredLayout {
+                camera_id: camera_id.clone(),
+                camera_name: camera_name.clone(),
+                profile,
+                regions: Vec::new(),
+                door_line: None,
+                settings: init_settings,
+            },
+        );
+    }
+
+    let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let init_status = AnalysisJobStatus {
+        job_id: job_id.clone(),
+        camera_id: camera_id.clone(),
+        camera_name: camera_name.clone(),
+        status: "running".to_string(),
+        current_frame: 0,
+        total_frames: 0,
+        progress_pct: 0.0,
+        elapsed_sec: 0.0,
+        estimated_total_sec: 0.0,
+        remaining_sec: 0.0,
+        error: None,
+    };
+    let entry = Arc::new(AnalysisJobEntry {
+        status: parking_lot::RwLock::new(init_status.clone()),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    });
+    st.jobs.write().insert(job_id.clone(), entry.clone());
+
+    let st_bg = st.clone();
+    let cam_id_bg = camera_id.clone();
+    let cam_name_bg = camera_name.clone();
+    tokio::task::spawn_blocking(move || {
+        let res = run_video_file_analysis_tracked(
+            &st_bg,
+            &dest_path,
+            &cam_id_bg,
+            &cam_name_bg,
+            profile,
+            240,
+            Some(entry.clone()),
+            true,
+        );
+        if let Err(err) = res {
+            let mut g = entry.status.write();
+            if g.status != "cancelled" {
+                g.status = "failed".to_string();
+                g.error = Some(err.to_string());
+            }
+        }
+    });
+
+    Ok(Json(serde_json::to_value(init_status).unwrap()))
+}
+
+async fn post_reanalyze_start(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use std::sync::atomic::AtomicBool;
+    let prev = db::get_snapshot(&st.db_path, &id)
+        .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Kamera bulunamadi"))?;
+    if !prev.has_source_video {
+        return Err(api_err(
+            StatusCode::BAD_REQUEST,
+            "Bu kamera canli/simulasyon kaynagidir; dosya yeniden analizi yapilamaz.",
+        ));
+    }
+    let video_path = st.raw_dir.join(&prev.source_video);
+    if !video_path.is_file() {
+        return Err(api_err(
+            StatusCode::NOT_FOUND,
+            "Ham video dosyasi data/raw icinde bulunamadi.",
+        ));
+    }
+    let layout_profile = db::get_layout(&st.db_path, &id)
+        .ok()
+        .flatten()
+        .map(|l| l.profile)
+        .unwrap_or(prev.profile);
+    let cam_name = prev.camera_name.clone();
+
+    let job_id = format!("job_{}", &Uuid::new_v4().simple().to_string()[..10]);
+    let init_status = AnalysisJobStatus {
+        job_id: job_id.clone(),
+        camera_id: id.clone(),
+        camera_name: cam_name.clone(),
+        status: "running".to_string(),
+        current_frame: 0,
+        total_frames: 0,
+        progress_pct: 0.0,
+        elapsed_sec: 0.0,
+        estimated_total_sec: 0.0,
+        remaining_sec: 0.0,
+        error: None,
+    };
+    let entry = Arc::new(AnalysisJobEntry {
+        status: parking_lot::RwLock::new(init_status.clone()),
+        cancel_flag: Arc::new(AtomicBool::new(false)),
+    });
+    st.jobs.write().insert(job_id.clone(), entry.clone());
+
+    let st_bg = st.clone();
+    tokio::task::spawn_blocking(move || {
+        let res = run_video_file_analysis_tracked(
+            &st_bg,
+            &video_path,
+            &id,
+            &cam_name,
+            layout_profile,
+            240,
+            Some(entry.clone()),
+            false,
+        );
+        if let Err(err) = res {
+            let mut g = entry.status.write();
+            if g.status != "cancelled" {
+                g.status = "failed".to_string();
+                g.error = Some(err.to_string());
+            }
+        }
+    });
+
+    Ok(Json(serde_json::to_value(init_status).unwrap()))
+}
+
+async fn get_job_status(
+    State(st): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let entry = st
+        .jobs
+        .read()
+        .get(&job_id)
+        .cloned()
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Islem bulunamadi."))?;
+    let snap = entry.status.read().clone();
+    Ok(Json(serde_json::to_value(snap).unwrap()))
+}
+
+async fn post_job_cancel(
+    State(st): State<Arc<AppState>>,
+    Path(job_id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    use std::sync::atomic::Ordering;
+    let entry = st
+        .jobs
+        .read()
+        .get(&job_id)
+        .cloned()
+        .ok_or_else(|| api_err(StatusCode::NOT_FOUND, "Islem bulunamadi."))?;
+    entry.cancel_flag.store(true, Ordering::Relaxed);
+    let snap = entry.status.read().clone();
+    Ok(Json(serde_json::to_value(snap).unwrap()))
+}
+
+/// Fast on-demand KVKK head detection for live playback of long videos without slowing down offline analysis.
+async fn post_kvkk_detect_heads(
+    State(st): State<Arc<AppState>>,
+    body: Bytes,
+) -> ApiResult<Json<serde_json::Value>> {
+    let frame = decode_jpeg(&body)
+        .map_err(|_| api_err(StatusCode::UNPROCESSABLE_ENTITY, "Gecersiz JPEG kare."))?;
+    let dets = tokio::task::spawn_blocking(move || {
+        let persons = st.detector.detect(&frame, 0.28);
+        let fw = frame.width.max(1) as f32;
+        let fh = frame.height.max(1) as f32;
+        let heads: Vec<[f32; 4]> = persons
+            .into_iter()
+            .map(|d| {
+                let b = d.bbox;
+                let bw = b.width();
+                let bh = b.height().max(1.0);
+                let head_frac = if (bw / bh) >= 0.52 { 0.40 } else { 0.28 };
+                let head_h = (bh * head_frac).max(10.0);
+                let pad_x = bw * 0.12;
+                let x1 = (((b.x1 + pad_x) / fw).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+                let y1 = ((b.y1 / fh).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+                let x2 = (((b.x2 - pad_x) / fw).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+                let y2 = (((b.y1 + head_h) / fh).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+                [x1, y1, x2.max(x1 + 0.025), y2.max(y1 + 0.04)]
+            })
+            .collect();
+        heads
+    })
+    .await
+    .map_err(|e| api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+
+    Ok(Json(serde_json::json!({ "head_boxes": dets })))
 }
 
 async fn get_raw_videos(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {

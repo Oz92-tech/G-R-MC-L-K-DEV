@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "preact/hooks";
-import { api, type BusinessProfile, type SpatialSnapshot } from "../../api/client";
+import { api, type AnalysisJobStatus, type BusinessProfile } from "../../api/client";
 import { fmt2 } from "../../utils/format";
 import { startWebcamCapture } from "../../utils/webcamBridge";
+import { JobProgressBanner } from "../ui/JobProgressBanner";
 
 interface UploadAnalyzeModalProps {
   open: boolean;
@@ -24,9 +25,13 @@ export function UploadAnalyzeModal({
   const [liveSource, setLiveSource] = useState("");
   const [rtspUrl, setRtspUrl] = useState("");
   const [sampleFps, setSampleFps] = useState(4);
+  const [uploadFps, setUploadFps] = useState(0);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [activeJob, setActiveJob] = useState<AnalysisJobStatus | null>(null);
+  const [cancelling, setCancelling] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pollRef = useRef<number | null>(null);
 
   useEffect(() => {
     setProfile(defaultProfile);
@@ -54,19 +59,50 @@ export function UploadAnalyzeModal({
       return;
     }
     setBusy(true);
-    setMsg("Video RF-DETR ONNX + KVKK Blur motorunda analiz ediliyor...");
+    setCancelling(false);
+    setActiveJob(null);
+    setMsg("Dosya sunucuya aktarılıyor...");
     try {
       const form = new FormData();
       form.append("file", file);
       form.append("camera_name", name);
       form.append("profile", profile);
-      const snap: SpatialSnapshot = await api.uploadVideo(form);
-      setFile(null);
-      onCompleted(snap.camera_id);
-      onClose();
+      form.append("analysis_fps", String(uploadFps));
+      const job = await api.startAnalyzeUpload(form);
+      setActiveJob(job);
+      setMsg(null);
+
+      pollRef.current = window.setInterval(async () => {
+        try {
+          const st = await api.getJob(job.job_id);
+          setActiveJob(st);
+          if (st.status !== "running") {
+            if (pollRef.current !== null) {
+              window.clearInterval(pollRef.current);
+              pollRef.current = null;
+            }
+            setBusy(false);
+            setCancelling(false);
+            if (st.status === "completed") {
+              setFile(null);
+              onCompleted(st.camera_id);
+              onClose();
+            } else if (st.status === "cancelled") {
+              setMsg("İşlem iptal edildi — yüklenen video ve geçici kayıtların tamamı silindi.");
+            } else {
+              setMsg(st.error || "Analiz başarısız oldu.");
+            }
+          }
+        } catch {
+          if (pollRef.current !== null) {
+            window.clearInterval(pollRef.current);
+            pollRef.current = null;
+          }
+          setBusy(false);
+        }
+      }, 450);
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "Yükleme başarısız.");
-    } finally {
       setBusy(false);
     }
   }
@@ -197,6 +233,21 @@ export function UploadAnalyzeModal({
               </select>
             </div>
 
+            <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+              <label class="metric-label">Saniyede İşlenecek Kare Sayısı (FPS)</label>
+              <select
+                class="select-ctrl"
+                value={uploadFps}
+                onChange={(e) => setUploadFps(Number((e.target as HTMLSelectElement).value))}
+              >
+                <option value={0}>Otomatik (Süreye göre 1–4 FPS)</option>
+                <option value={1}>1 FPS (Hızlı Analiz)</option>
+                <option value={2}>2 FPS (Dengeli)</option>
+                <option value={4}>4 FPS (Yüksek Hassasiyet)</option>
+                <option value={8}>8 FPS (Maksimum Akıcılık)</option>
+              </select>
+            </div>
+
             {/* Clean Catalox-Styled File Dropzone */}
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
               <label class="metric-label">Video Dosyası (.mp4, .avi, .mov — 4 GB'a kadar)</label>
@@ -271,6 +322,17 @@ export function UploadAnalyzeModal({
               </div>
             </div>
 
+            {activeJob && (
+              <JobProgressBanner
+                job={activeJob}
+                cancelling={cancelling}
+                onCancel={async () => {
+                  setCancelling(true);
+                  await api.cancelJob(activeJob.job_id).catch(() => {});
+                }}
+              />
+            )}
+
             {msg && (
               <div
                 style={{
@@ -287,7 +349,7 @@ export function UploadAnalyzeModal({
             )}
 
             <button type="submit" class="btn btn-primary" disabled={busy || !file}>
-              {busy ? "Analiz Ediliyor..." : "Video Analizini Başlat"}
+              {busy ? "Analiz Sürüyor..." : "Video Analizini Başlat"}
             </button>
           </form>
         ) : tab === "webcam" ? (
