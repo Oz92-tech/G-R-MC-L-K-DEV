@@ -1,0 +1,23 @@
+timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
+2026-12-11 08:25:00,Filtre Kahve,Sicak Kahve,4,115.00,460.00,auto_seat_01,KF-2001
+2026-12-11 08:40:00,Taze Kruvasan,Tatli & Firin,3,105.00,315.00,auto_seat_01,KF-2002
+2026-12-11 09:15:00,Flat White,Sicak Kahve,5,140.00,700.00,auto_seat_01,KF-2003
+2026-12-11 09:45:00,Taze Kruvasan,Tatli & Firin,4,105.00,420.00,auto_seat_01,KF-2004
+2026-12-11 10:20:00,Iced Latte,Soguk Kahve,6,155.00,930.00,auto_seat_01,KF-2005
+2026-12-11 10:50:00,Cookie Paketi,Tezgah Onu Atistirmalik,3,75.00,225.00,counter,KF-2006
+2026-12-11 11:30:00,Iced Americano,Soguk Kahve,5,135.00,675.00,auto_seat_01,KF-2007
+2026-12-11 12:15:00,Soguk Sandvic,Hizli Yiyecek,6,165.00,990.00,counter,KF-2008
+2026-12-11 12:40:00,Iced Latte,Soguk Kahve,7,155.00,1085.00,auto_seat_01,KF-2009
+2026-12-11 13:10:00,San Sebastian Cheesecake,Tatli & Firin,5,210.00,1050.00,auto_seat_01,KF-2010
+2026-12-11 13:35:00,Cold Brew,Soguk Kahve,4,145.00,580.00,auto_seat_01,KF-2011
+2026-12-11 14:20:00,Iced Latte,Soguk Kahve,8,155.00,1240.00,auto_seat_01,KF-2012
+2026-12-11 14:55:00,Brownie,Tatli & Firin,4,150.00,600.00,auto_seat_01,KF-2013
+2026-12-11 15:30:00,Iced Americano,Soguk Kahve,6,135.00,810.00,auto_seat_01,KF-2014
+2026-12-11 16:05:00,San Sebastian Cheesecake,Tatli & Firin,6,210.00,1260.00,auto_seat_01,KF-2015
+2026-12-11 16:40:00,Cappuccino,Sicak Kahve,5,135.00,675.00,auto_seat_01,KF-2016
+2026-12-11 17:15:00,Iced Latte,Soguk Kahve,9,155.00,1395.00,auto_seat_01,KF-2017
+2026-12-11 17:50:00,Cookie Paketi,Tezgah Onu Atistirmalik,5,75.00,375.00,counter,KF-2018
+2026-12-11 18:20:00,Filtre Kahve,Sicak Kahve,4,115.00,460.00,auto_seat_01,KF-2019
+2026-12-11 19:05:00,San Sebastian Cheesecake,Tatli & Firin,4,210.00,840.00,auto_seat_01,KF-2020
+2026-12-11 19:40:00,Flat White,Sicak Kahve,3,140.00,420.00,auto_seat_01,KF-2021
+2026-12-11 20:15:00,Sise Su 500ml,Tezgah Onu Atistirmalik,4,35.00,140.00,counter,KF-2022

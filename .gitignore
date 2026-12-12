@@ -1,45 +1,33 @@
-# Python & virtual environments
-.venv/
-venv/
-__pycache__/
-*.py[cod]
-*.pyo
-.pytest_cache/
-.ruff_cache/
-.mypy_cache/
+# Rust build artifacts
+/target/
+**/target/
 
-# Node / Next.js
-frontend_saas/node_modules/
-frontend_saas/.next/
-frontend_saas/out/
-frontend_saas/*.tsbuildinfo
+# Node / Frontend build artifacts
+/web/node_modules/
+/web/dist/
+npm-debug.log*
 
-# Secrets & environment files
-.env
-.env.*
-!.env.example
-auth.json
-*.key
-*.pem
+# Runtime database & processed/raw media data
+/data/*.db
+/data/*.db-shm
+/data/*.db-wal
+/data/raw/*
+!/data/raw/.gitkeep
+/data/processed/*
+!/data/processed/.gitkeep
 
-# Local runtime DB, generated outputs, large videos & model weights
-data/processed/*
-!data/processed/.gitkeep
-data/raw/*.mp4
-data/raw/*.avi
-data/raw/*.mov
-data/raw/*.mkv
-data/raw/*.webm
-weights/
-*.db
-*.db-wal
-*.db-shm
-*.pt
-*.pth
-*.onnx
-*.engine
+# Large ONNX weights (>100 MB GitHub limit — export via tools/export_onnx.py or README command)
+/models/*.onnx
+!/models/.gitkeep
 
-# OS / IDE noise
+# Large video recordings (hosted externally e.g. Google Drive)
+/videos/*.mp4
+/videos/*.avi
+/videos/*.mov
+/videos/*.mkv
+*.mp4
+
+# OS & Editor files
 .DS_Store
 Thumbs.db
 .vscode/

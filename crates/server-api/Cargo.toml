@@ -1,0 +1,28 @@
+[package]
+name = "server-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "retail-vision-v2"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-stream.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+rusqlite.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+sysinfo.workspace = true
+vision-core = { path = "../vision-core" }
+analytics-domain = { path = "../analytics-domain" }
+sensor-hub = { path = "../sensor-hub" }
