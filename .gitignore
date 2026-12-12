@@ -1,33 +1,33 @@
-# Rust build artifacts
-/target/
-**/target/
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
 
-# Node / Frontend build artifacts
-/web/node_modules/
-/web/dist/
-npm-debug.log*
+# Frontend
+web/node_modules/
+web/dist/
+node_modules/
+dist/
 
-# Runtime database & processed/raw media data
-/data/*.db
-/data/*.db-shm
-/data/*.db-wal
-/data/raw/*
-!/data/raw/.gitkeep
-/data/processed/*
-!/data/processed/.gitkeep
-
-# Large ONNX weights (>100 MB GitHub limit — export via tools/export_onnx.py or README command)
-/models/*.onnx
-!/models/.gitkeep
-
-# Large video recordings (hosted externally e.g. Google Drive)
-/videos/*.mp4
-/videos/*.avi
-/videos/*.mov
-/videos/*.mkv
+# Runtime DB, media, and large model weights
+*.db
+*.db-wal
+*.db-shm
+data/raw/*
+!data/raw/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
 *.mp4
+*.avi
+*.mov
+*.mkv
+*.pth
+*.pt
+*.onnx
 
-# OS & Editor files
+# OS / IDE
 .DS_Store
 Thumbs.db
 .vscode/

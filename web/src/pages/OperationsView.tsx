@@ -51,7 +51,12 @@ export function OperationsView({
   useEffect(() => {
     setActiveIdx(0);
     setIsPlaying(false);
+    const hasAnnotated = Boolean(snapshot.video_url && snapshot.video_url.includes("annotated_"));
     setShowVideoBg(Boolean(snapshot.video_url || isStreaming));
+    // Annotated v1 H.264 video already contains crisp OpenCV KVKK blur, smooth Supervision heatmap, and Clean HUD;
+    // avoid double-drawing duplicate SVG overlays on top unless the user explicitly toggles them on!
+    setShowHeatmapOverlay(!hasAnnotated);
+    setShowTwinOverlay(!hasAnnotated);
     api
       .getSettings(snapshot.camera_id)
       .then((s) => setFpsChoice(s.analysis_fps ?? 0))
@@ -145,18 +150,34 @@ export function OperationsView({
   function handleSeekIndex(idx: number) {
     setActiveIdx(idx);
     const targetSec = timeline[idx]?.sec;
+    const vid = videoRef.current;
     if (
       targetSec !== undefined &&
       showVideoBg &&
       snapshot.video_url &&
-      videoRef.current
+      vid
     ) {
-      videoRef.current.currentTime = targetSec;
+      const lastSec = timeline[timeline.length - 1]?.sec ?? 0;
+      const vidDur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+      if (vidDur > 0 && lastSec > 0 && Math.abs(vidDur - lastSec) > 3.0) {
+        const ratio = timeline.length > 1 ? idx / (timeline.length - 1) : 0;
+        vid.currentTime = Math.max(0, Math.min(vidDur - 0.05, ratio * vidDur));
+      } else {
+        vid.currentTime = targetSec;
+      }
     }
   }
 
   function handleVideoTimeUpdate(currentSec: number) {
     if (timeline.length === 0) return;
+    const vid = videoRef.current;
+    const lastSec = timeline[timeline.length - 1]?.sec ?? 0;
+    const vidDur = vid && Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : 0;
+    if (vidDur > 0 && lastSec > 0 && Math.abs(vidDur - lastSec) > 3.0) {
+      const ratio = Math.max(0, Math.min(1, currentSec / vidDur));
+      setActiveIdx(Math.round(ratio * (timeline.length - 1)));
+      return;
+    }
     let closest = 0;
     let bestDiff = Infinity;
     for (let i = 0; i < timeline.length; i++) {
@@ -773,6 +794,123 @@ export function OperationsView({
             ))}
         </div>
       )}
+
+      {/* v1-Inspired Catalox Analytics Strip: Zone Breakdown Bars + Door/Next-Free-Table/RevPASH Summary */}
+      <div
+        style={{
+          display: "grid",
+          gridTemplateColumns: "repeat(auto-fit, minmax(300px, 1fr))",
+          gap: "14px",
+        }}
+      >
+        <div class="card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "13.5px" }}>Bölge Bazlı Yoğunluk Dağılımı</div>
+              <div class="muted" style={{ fontSize: "11.5px" }}>
+                Tekil ziyaretçi, zirve doluluk ve ortalama kalma süresi (v1 CV Motoru)
+              </div>
+            </div>
+            <span class="pill pill-indigo">{snapshot.regions.length} Bölge</span>
+          </div>
+          {snapshot.regions.length === 0 ? (
+            <div class="muted" style={{ fontSize: "12px", padding: "8px 0" }}>
+              Bu kamera için tanımlı bölge bulunmuyor.
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {(() => {
+                const maxVis = Math.max(1, ...snapshot.regions.map((r) => r.unique_visitors || 0));
+                return snapshot.regions.map((r) => {
+                  const pct = Math.min(100, Math.round(((r.unique_visitors || 0) / maxVis) * 100));
+                  return (
+                    <div key={`zb-${r.id}`}>
+                      <div style={{ display: "flex", justifyContent: "space-between", fontSize: "12px", marginBottom: "4px" }}>
+                        <span style={{ fontWeight: 600, color: "var(--text-primary)" }}>
+                          {r.name}
+                          <span class="muted" style={{ fontWeight: 400, marginLeft: "6px", fontSize: "11px" }}>
+                            ({r.kind === "table" ? "Masa" : r.kind === "exclusion" ? "Personel" : "Reyon / Kasa"})
+                          </span>
+                        </span>
+                        <span style={{ fontVariantNumeric: "tabular-nums", color: "var(--text-secondary)" }}>
+                          <strong>{fmt2(r.unique_visitors)}</strong> tekil · Zirve {fmt2(r.peak_occupancy)} · {fmt2(r.avg_dwell_sec)} sn
+                        </span>
+                      </div>
+                      <div style={{ height: "7px", borderRadius: "999px", background: "var(--surface-well)", overflow: "hidden" }}>
+                        <div
+                          style={{
+                            width: `${pct}%`,
+                            height: "100%",
+                            borderRadius: "999px",
+                            background: r.color_hex || "var(--accent)",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                });
+              })()}
+            </div>
+          )}
+        </div>
+
+        <div class="card">
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "10px" }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: "13.5px" }}>
+                {isCafe ? "Kafe Operasyon & Kapı Özeti" : "Market Akış & Kapı Özeti"}
+              </div>
+              <div class="muted" style={{ fontSize: "11.5px" }}>
+                Giriş/çıkış sayacı, dışlanan personel ve anlık kapasite metrikleri
+              </div>
+            </div>
+            <span class={`pill ${snapshot.door_counter.enabled ? "pill-emerald" : "pill-neutral"}`}>
+              {snapshot.door_counter.enabled ? "Kapı Aktif" : "Kapı Çizilmedi"}
+            </span>
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: "8px", marginBottom: "10px" }}>
+            <div style={{ padding: "8px 10px", borderRadius: "8px", background: "var(--surface-well)", border: "1px solid var(--border-subtle)" }}>
+              <div class="muted" style={{ fontSize: "11px" }}>Giren / Çıkan</div>
+              <div style={{ fontWeight: 700, fontSize: "15px", marginTop: "2px" }}>
+                {fmt2(snapshot.door_counter.fused_entries)} / {fmt2(snapshot.door_counter.fused_exits)}
+              </div>
+            </div>
+            <div style={{ padding: "8px 10px", borderRadius: "8px", background: "var(--surface-well)", border: "1px solid var(--border-subtle)" }}>
+              <div class="muted" style={{ fontSize: "11px" }}>Net İçeride</div>
+              <div style={{ fontWeight: 700, fontSize: "15px", marginTop: "2px" }}>
+                {fmt2(Math.max(0, snapshot.door_counter.net_inside))}
+              </div>
+            </div>
+            <div style={{ padding: "8px 10px", borderRadius: "8px", background: "var(--surface-well)", border: "1px solid var(--border-subtle)" }}>
+              <div class="muted" style={{ fontSize: "11px" }}>
+                {isCafe ? "Dışlanan Personel" : "Zirve Kuyruk"}
+              </div>
+              <div style={{ fontWeight: 700, fontSize: "15px", marginTop: "2px" }}>
+                {isCafe ? fmt2(cafe?.excluded_count ?? 0) : fmt2(dq?.peak_queue_length ?? 0)}
+              </div>
+            </div>
+          </div>
+          {isCafe ? (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", fontSize: "12px", color: "var(--text-secondary)" }}>
+              <span class="pill pill-neutral">Toplam Devir: <strong>{fmt2(cafe?.total_turnovers ?? 0)}</strong></span>
+              <span class="pill pill-neutral">
+                RevPASH: <strong>{cafe?.revpash_try != null ? fmtTry(cafe.revpash_try) : "POS CSV Gerekli"}</strong>
+              </span>
+              {cafe?.next_free_table && (
+                <span class="pill pill-emerald">
+                  Sıradaki Boş Masa: <strong>{cafe.next_free_table.name}</strong> ({cafe.next_free_table.eta_label})
+                </span>
+              )}
+            </div>
+          ) : (
+            <div style={{ display: "flex", flexWrap: "wrap", gap: "8px", fontSize: "12px", color: "var(--text-secondary)" }}>
+              <span class="pill pill-neutral">Ort. Kuyruk Bekleme: <strong>{fmt2(dq?.avg_wait_sec ?? 0)} sn</strong></span>
+              <span class="pill pill-neutral">Maks. Bekleme: <strong>{fmt2(dq?.max_wait_sec ?? 0)} sn</strong></span>
+              <span class="pill pill-neutral">Kuyruktan Vazgeçen: <strong>{fmt2(dq?.abandoned_count ?? 0)}</strong></span>
+            </div>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

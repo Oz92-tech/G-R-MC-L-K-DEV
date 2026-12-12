@@ -54,6 +54,7 @@ export function DigitalTwinCanvas({
       showKvkkBlur &&
       !isStreaming &&
       Boolean(snapshot.video_url) &&
+      !snapshot.video_url?.includes("annotated_") &&
       snapshot.effective_fps < 0.8;
 
     if (!isLongSparseVideo || !isPlaying) {
@@ -277,8 +278,8 @@ export function DigitalTwinCanvas({
           )
         ) : null}
 
-        {/* Layer 1.5: Live KVKK 6698 Head Blur Mask directly over playing video */}
-        {showVideoBg && showKvkkBlur && (
+        {/* Layer 1.5: Live KVKK 6698 Head Blur Mask (skipped when video is already OpenCV-anonymized annotated_*.mp4) */}
+        {showVideoBg && showKvkkBlur && !(snapshot.video_url && snapshot.video_url.includes("annotated_")) && (
           <div
             style={{
               position: "absolute",
@@ -287,35 +288,43 @@ export function DigitalTwinCanvas({
               overflow: "hidden",
             }}
           >
-            {(liveHeadBoxes !== null
+            {(liveHeadBoxes && liveHeadBoxes.length > 0
               ? liveHeadBoxes
               : activePoint?.head_boxes && activePoint.head_boxes.length > 0
               ? activePoint.head_boxes
               : activeFootpoints.map(
                   ([fx, fy]): [number, number, number, number] => [
-                    Math.max(0, fx - 0.032),
-                    Math.max(0, fy - 0.28),
-                    Math.min(1, fx + 0.032),
-                    Math.max(0.06, fy - 0.16),
+                    Math.max(0, fx - 0.022),
+                    Math.max(0, fy - 0.24),
+                    Math.min(1, fx + 0.022),
+                    Math.max(0.05, fy - 0.16),
                   ]
                 )
-            ).map(([x1, y1, x2, y2], idx) => (
-              <div
-                key={`kvkk-${idx}`}
-                style={{
-                  position: "absolute",
-                  left: `${x1 * 100}%`,
-                  top: `${y1 * 100}%`,
-                  width: `${Math.max(3.5, (x2 - x1) * 100)}%`,
-                  height: `${Math.max(5.5, (y2 - y1) * 100)}%`,
-                  borderRadius: "42%",
-                  backdropFilter: "blur(12px) saturate(0.7)",
-                  WebkitBackdropFilter: "blur(12px) saturate(0.7)",
-                  background: "rgba(15, 23, 42, 0.28)",
-                  border: "1px solid rgba(255, 255, 255, 0.25)",
-                }}
-              />
-            ))}
+            ).map(([x1, y1, x2, y2], idx) => {
+              const rawW = (x2 - x1) * 100;
+              const rawH = (y2 - y1) * 100;
+              const clampedW = Math.min(8.5, Math.max(2.4, rawW));
+              const clampedH = Math.min(11.5, Math.max(3.8, rawH));
+              const cxPct = ((x1 + x2) * 50);
+              const leftPct = Math.max(0, Math.min(100 - clampedW, cxPct - clampedW / 2));
+              const topPct = Math.max(0, Math.min(100 - clampedH, y1 * 100));
+              return (
+                <div
+                  key={`kvkk-${idx}`}
+                  style={{
+                    position: "absolute",
+                    left: `${leftPct.toFixed(2)}%`,
+                    top: `${topPct.toFixed(2)}%`,
+                    width: `${clampedW.toFixed(2)}%`,
+                    height: `${clampedH.toFixed(2)}%`,
+                    borderRadius: "50%",
+                    backdropFilter: "blur(8px)",
+                    WebkitBackdropFilter: "blur(8px)",
+                    background: "rgba(15, 23, 42, 0.10)",
+                  }}
+                />
+              );
+            })}
           </div>
         )}
 
