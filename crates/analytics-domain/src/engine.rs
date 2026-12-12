@@ -180,8 +180,27 @@ impl SpatialSession {
             *self.track_frames.entry(c.track_id).or_insert(0) += 1;
         }
 
+        // Exclude seated table customers from queue candidates in Cafe profile
+        let queue_candidates: Vec<TrackedPerson> = if self.profile == BusinessProfile::Cafe {
+            customers
+                .iter()
+                .filter(|c| {
+                    let foot = c.bbox.norm_foot(frame_w, frame_h);
+                    let head = c.bbox.norm_head(frame_w, frame_h);
+                    !self.regions.iter().any(|r| {
+                        r.kind == RegionKind::Table
+                            && (point_in_polygon(foot, &r.polygon)
+                                || point_in_polygon(head, &r.polygon))
+                    })
+                })
+                .cloned()
+                .collect()
+        } else {
+            customers.clone()
+        };
+
         self.market.step(
-            &customers,
+            &queue_candidates,
             frame_w,
             frame_h,
             safe_dt,
@@ -242,12 +261,18 @@ impl SpatialSession {
                 .iter()
                 .map(|p| {
                     let b = p.bbox;
-                    let head_h = (b.height() * 0.30).max(8.0);
-                    let x1 = ((b.x1 / fw_f).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+                    let bw = b.width();
+                    let bh = b.height().max(1.0);
+                    let aspect = bw / bh;
+                    // Seated / counter-occluded persons have taller proportional head region in bbox
+                    let head_frac = if aspect >= 0.52 { 0.40 } else { 0.28 };
+                    let head_h = (bh * head_frac).max(10.0);
+                    let pad_x = bw * 0.12;
+                    let x1 = (((b.x1 + pad_x) / fw_f).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
                     let y1 = ((b.y1 / fh_f).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
-                    let x2 = ((b.x2 / fw_f).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
+                    let x2 = (((b.x2 - pad_x) / fw_f).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
                     let y2 = (((b.y1 + head_h) / fh_f).clamp(0.0, 1.0) * 1000.0).round() / 1000.0;
-                    [x1, y1, x2, y2]
+                    [x1, y1, x2.max(x1 + 0.025), y2.max(y1 + 0.04)]
                 })
                 .collect();
             self.timeline.push(TimelinePoint {

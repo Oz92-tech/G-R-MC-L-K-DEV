@@ -1,0 +1,13 @@
+timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
+2026-12-12 09:15:00,Su 1.5L 6li,Icecek,10,58.00,580.00,auto_aisle_01,SM2-401
+2026-12-12 10:10:00,Biskuvi Paketi,Atistirmalik,16,34.00,544.00,auto_aisle_01,SM2-402
+2026-12-12 11:05:00,Protein Bar,Atistirmalik,12,68.00,816.00,auto_aisle_01,SM2-403
+2026-12-12 12:15:00,Soguk Kahve 250ml,Icecek,14,75.00,1050.00,auto_aisle_01,SM2-404
+2026-12-12 13:05:00,Kuruyemis Karisik,Atistirmalik,9,110.00,990.00,auto_aisle_02,SM2-405
+2026-12-12 14:20:00,Sampuan 500ml,Kisisel Bakim,6,145.00,870.00,auto_aisle_02,SM2-406
+2026-12-12 15:30:00,Cips Aile Boy,Atistirmalik,15,58.00,870.00,auto_aisle_01,SM2-407
+2026-12-12 16:25:00,Gazli Icecek 1L,Icecek,13,49.00,637.00,auto_aisle_01,SM2-408
+2026-12-12 17:15:00,Camasir Deterjani,Temizlik,5,240.00,1200.00,auto_aisle_02,SM2-409
+2026-12-12 18:10:00,Kuruyemis Karisik,Atistirmalik,11,110.00,1210.00,auto_aisle_02,SM2-410
+2026-12-12 19:05:00,Soguk Kahve 250ml,Icecek,10,75.00,750.00,auto_aisle_01,SM2-411
+2026-12-12 19:45:00,Kagit Havlu 6li,Temizlik,7,135.00,945.00,auto_aisle_02,SM2-412

@@ -106,7 +106,7 @@ impl MarketEngine {
             st.last_head_norm = head;
             st.unseen_sec = 0.0;
 
-            if st.speed_ema <= 0.22 {
+            if st.speed_ema <= 0.12 {
                 stationary_candidates.push((p.track_id, head, body_h_norm));
             }
 
@@ -165,7 +165,7 @@ impl MarketEngine {
                         category: "Kasa Darbogazi".to_string(),
                         title: format!("Kasa kuyrugu {} kisiye ulasti", self.current_queue_len),
                         detail: format!(
-                            "Bekleme suresi {:.0} sn esigini asti — ek kasa acilmasi onerilir.",
+                            "Kuyruk bekleme suresi {:.0} sn olarak olculdu.",
                             st.in_queue_sec
                         ),
                         timestamp_label: format!("{:.0}s", t_sec),
@@ -259,11 +259,10 @@ impl MarketEngine {
             1
         };
         let bottleneck = rec >= 2;
-        let msg = if bottleneck {
-            format!("{}. Kasayi Acin! (Zirve Kuyruk: {} kisi)", rec, self.peak_queue_len)
-        } else {
-            "Kasa akisi dengeli (1 kasa yeterli)".to_string()
-        };
+        let msg = format!(
+            "Anlik Kuyruk: {} kisi · Zirve: {} kisi",
+            self.current_queue_len, self.peak_queue_len
+        );
 
         let mut aisles_out = Vec::with_capacity(self.aisles.len());
         for a in &self.aisles {
@@ -343,7 +342,7 @@ fn discover_queue_chains(
         let (_, p2, h2) = candidates[j];
         let avg_h = ((h1 + h2) * 0.5).max(0.08);
         let d = ((p1.0 - p2.0).powi(2) + (p1.1 - p2.1).powi(2)).sqrt();
-        (d / avg_h) <= dist_norm_factor
+        d <= 0.14 && (d / avg_h) <= dist_norm_factor
     };
 
     if let Some(anc) = anchor {
@@ -372,8 +371,10 @@ fn discover_queue_chains(
             chains.push(chain_pts);
         }
     } else {
-        // Auto-DBSCAN connected components (min_pts = 2)
+        // Auto-DBSCAN connected components: require >= 3 closely spaced stationary people
+        // and keep only the single largest dense cluster (prevents summing separate aisles as one queue).
         let mut visited = vec![false; candidates.len()];
+        let mut best_comp: Vec<usize> = Vec::new();
         for start in 0..candidates.len() {
             if visited[start] {
                 continue;
@@ -391,14 +392,17 @@ fn discover_queue_chains(
                     }
                 }
             }
-            if comp.len() >= 2 {
-                let mut pts = Vec::with_capacity(comp.len());
-                for idx in comp {
-                    queued.insert(candidates[idx].0);
-                    pts.push([candidates[idx].1 .0, candidates[idx].1 .1]);
-                }
-                chains.push(pts);
+            if comp.len() >= 3 && comp.len() > best_comp.len() {
+                best_comp = comp;
             }
+        }
+        if best_comp.len() >= 3 {
+            let mut pts = Vec::with_capacity(best_comp.len());
+            for idx in best_comp {
+                queued.insert(candidates[idx].0);
+                pts.push([candidates[idx].1 .0, candidates[idx].1 .1]);
+            }
+            chains.push(pts);
         }
     }
 

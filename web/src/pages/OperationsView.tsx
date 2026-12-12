@@ -182,7 +182,7 @@ export function OperationsView({
           title: "Anlık Kasa Kuyruğu",
           value: `${fmt2(dq?.current_queue_length ?? 0)} kişi`,
           deltaText: `Zirve: ${fmt2(dq?.peak_queue_length ?? 0)}`,
-          deltaSubtext: `Öneri: ${fmt2(dq?.recommended_open_checkouts ?? 1)} açık kasa`,
+          deltaSubtext: `Ort: ${fmt2(dq?.avg_queue_length ?? 0)} kişi`,
           tone: dq?.bottleneck_alert ? ("coral" as const) : ("emerald" as const),
           series: queueSeries.length >= 2 ? queueSeries : peopleSeries,
         },
@@ -403,46 +403,26 @@ export function OperationsView({
               </div>
             </div>
 
-            {/* Scenario Decision Strip */}
-            <div
-              style={{
-                padding: "10px 12px",
-                borderRadius: "10px",
-                background: isCafe
-                  ? "var(--emerald-bg)"
-                  : dq?.bottleneck_alert
-                  ? "var(--amber-bg)"
-                  : "var(--emerald-bg)",
-                border: "1px solid var(--border-subtle)",
-                fontSize: "12px",
-              }}
-            >
-              {isCafe ? (
-                <>
-                  <div style={{ fontWeight: 700, color: "var(--emerald-text)" }}>
-                    Sıradaki Boşalacak Masa: {cafe?.next_free_table?.name || "Tümü Müsait"}
-                  </div>
-                  <div style={{ color: "var(--text-secondary)", marginTop: "2px" }}>
-                    {cafe?.next_free_table
-                      ? `${cafe.next_free_table.eta_label} — ${cafe.next_free_table.reason}`
-                      : "Yeni gelen müşteriler hemen yönlendirilebilir."}
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div
-                    style={{
-                      fontWeight: 700,
-                      color: dq?.bottleneck_alert ? "var(--amber)" : "var(--emerald-text)",
-                    }}
-                  >
-                    {dq?.bottleneck_message || "Kasa akışı dengeli"}
-                  </div>
-                  <div style={{ color: "var(--text-secondary)", marginTop: "2px" }}>
-                    Mod: {dq?.mode === "anchor_chain" ? "Kasa Çıpası (BFS)" : "Otomatik DBSCAN"} · Önerilen Kasa: {fmt2(dq?.recommended_open_checkouts ?? 1)}
-                  </div>
-                </>
-              )}
+            {/* Pure Objective Summary Strip (no prescriptive commentary) */}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" }}>
+              <div style={{ padding: "8px 10px", borderRadius: "9px", background: "var(--bg-subtle)", border: "1px solid var(--border-subtle)" }}>
+                <div class="metric-label">Zirve Yoğunluk</div>
+                <div class="tabular-nums" style={{ fontWeight: 700, fontSize: "14px", marginTop: "2px" }}>
+                  {fmt2(snapshot.peak_occupancy)} kişi
+                </div>
+              </div>
+              <div style={{ padding: "8px 10px", borderRadius: "9px", background: "var(--bg-subtle)", border: "1px solid var(--border-subtle)" }}>
+                <div class="metric-label">Tekil Tespit</div>
+                <div class="tabular-nums" style={{ fontWeight: 700, fontSize: "14px", marginTop: "2px" }}>
+                  {fmt2(snapshot.unique_visitors)}
+                </div>
+              </div>
+              <div style={{ padding: "8px 10px", borderRadius: "9px", background: "var(--bg-subtle)", border: "1px solid var(--border-subtle)" }}>
+                <div class="metric-label">Ort. Süre</div>
+                <div class="tabular-nums" style={{ fontWeight: 700, fontSize: "14px", marginTop: "2px" }}>
+                  {fmt2(snapshot.avg_dwell_sec)} sn
+                </div>
+              </div>
             </div>
           </div>
 
@@ -651,27 +631,27 @@ export function OperationsView({
           {dq && (
             <DetailMetricCard
               icon="🧾"
-              title="Kasa Dinamik Kuyruk Motoru"
+              title="Kasa Dinamik Kuyruk Ölçümü"
               subtitle="Poligonsuz BFS / DBSCAN Kuyruk Takibi"
               code={`MOD: ${dq.mode.toUpperCase()}`}
               badgeText={
-                dq.bottleneck_alert
-                  ? `${fmt2(dq.recommended_open_checkouts)}. Kasayı Aç`
-                  : "Akış Dengeli"
+                dq.current_queue_length >= 3
+                  ? `${fmt2(dq.current_queue_length)} Kişi Kuyrukta`
+                  : "Kuyruk Yok"
               }
-              badgeTone={dq.bottleneck_alert ? "coral" : "emerald"}
+              badgeTone={dq.current_queue_length >= 4 ? "coral" : "emerald"}
               tags={[
                 "Baş Mesafe Ölçekli",
                 `Vazgeçen: ${fmt2(dq.abandoned_count)}`,
-                "WS2812B Aktüatör",
+                `Ort: ${fmt2(dq.avg_queue_length)} kişi`,
               ]}
-              progressLabel="Kasa Yükü"
+              progressLabel="Anlık Kuyruk"
               progressPct={Math.min(100, (dq.current_queue_length / 8) * 100)}
-              progressRight={`${fmt2(dq.current_queue_length)} / 8 Kişi`}
+              progressRight={`${fmt2(dq.current_queue_length)} kişi`}
               metrics={[
                 { label: "Ort. Bekleme", value: `${fmt2(dq.avg_wait_sec)} sn` },
                 { label: "Zirve Kuyruk", value: `${fmt2(dq.peak_queue_length)} kişi` },
-                { label: "Önerilen Kasa", value: fmt2(dq.recommended_open_checkouts) },
+                { label: "Maks. Bekleme", value: `${fmt2(dq.max_wait_sec)} sn` },
               ]}
             />
           )}

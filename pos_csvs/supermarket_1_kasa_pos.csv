@@ -1,0 +1,17 @@
+timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
+2026-12-12 09:05:00,Gunluk Sut 1L,Sut & Kahvaltilik,12,48.00,576.00,auto_aisle_01,SM1-301
+2026-12-12 09:40:00,Tam Bugday Ekmek,Unlu Mamul,14,32.00,448.00,auto_aisle_01,SM1-302
+2026-12-12 10:20:00,Organik Yumurta 10lu,Sut & Kahvaltilik,9,95.00,855.00,auto_aisle_01,SM1-303
+2026-12-12 11:00:00,Soguk Cay 1L,Icecek,15,45.00,675.00,auto_aisle_02,SM1-304
+2026-12-12 11:45:00,Maden Suyu 6li,Icecek,11,62.00,682.00,auto_aisle_02,SM1-305
+2026-12-12 12:20:00,Hazir Salata Paketi,Taze Gida,10,130.00,1300.00,auto_aisle_01,SM1-306
+2026-12-12 12:50:00,Kasa Onu Cikolata,Atistirmalik,18,42.00,756.00,auto_aisle_02,SM1-307
+2026-12-12 13:30:00,Soguk Sandvic,Taze Gida,11,115.00,1265.00,auto_aisle_01,SM1-308
+2026-12-12 14:15:00,Zeytinyagi 1L,Temel Gida,4,380.00,1520.00,auto_aisle_03,SM1-309
+2026-12-12 15:05:00,Cips Aile Boy,Atistirmalik,14,58.00,812.00,auto_aisle_02,SM1-310
+2026-12-12 16:10:00,Enerji Icecegi 250ml,Icecek,13,55.00,715.00,auto_aisle_02,SM1-311
+2026-12-12 17:05:00,Kasar Peyniri 400g,Sut & Kahvaltilik,8,165.00,1320.00,auto_aisle_01,SM1-312
+2026-12-12 17:40:00,Kasa Onu Cikolata,Atistirmalik,20,42.00,840.00,auto_aisle_02,SM1-313
+2026-12-12 18:20:00,Makarna 500g,Temel Gida,18,29.00,522.00,auto_aisle_03,SM1-314
+2026-12-12 19:10:00,Maden Suyu 6li,Icecek,14,62.00,868.00,auto_aisle_02,SM1-315
+2026-12-12 19:50:00,Gunluk Sut 1L,Sut & Kahvaltilik,11,48.00,528.00,auto_aisle_01,SM1-316

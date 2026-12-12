@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, type PosSummaryReport, type SpatialSnapshot } from "../api/client";
-import { DetailMetricCard } from "../components/ui/DetailMetricCard";
 import { fmt2, fmtTry } from "../utils/format";
 
 interface PosEfficiencyViewProps {
@@ -8,55 +7,11 @@ interface PosEfficiencyViewProps {
   snapshot: SpatialSnapshot | null;
 }
 
-const SAMPLE_KAFE_CSV = `timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
-2026-12-11 08:25:00,Filtre Kahve,Sicak Kahve,4,115.00,460.00,auto_seat_01,KF-2001
-2026-12-11 08:40:00,Taze Kruvasan,Tatli & Firin,3,105.00,315.00,auto_seat_01,KF-2002
-2026-12-11 09:15:00,Flat White,Sicak Kahve,5,140.00,700.00,auto_seat_01,KF-2003
-2026-12-11 09:45:00,Taze Kruvasan,Tatli & Firin,4,105.00,420.00,auto_seat_01,KF-2004
-2026-12-11 10:20:00,Iced Latte,Soguk Kahve,6,155.00,930.00,auto_seat_01,KF-2005
-2026-12-11 10:50:00,Cookie Paketi,Tezgah Onu Atistirmalik,3,75.00,225.00,counter,KF-2006
-2026-12-11 11:30:00,Iced Americano,Soguk Kahve,5,135.00,675.00,auto_seat_01,KF-2007
-2026-12-11 12:15:00,Soguk Sandvic,Hizli Yiyecek,6,165.00,990.00,counter,KF-2008
-2026-12-11 12:40:00,Iced Latte,Soguk Kahve,7,155.00,1085.00,auto_seat_01,KF-2009
-2026-12-11 13:10:00,San Sebastian Cheesecake,Tatli & Firin,5,210.00,1050.00,auto_seat_01,KF-2010
-2026-12-11 13:35:00,Cold Brew,Soguk Kahve,4,145.00,580.00,auto_seat_01,KF-2011
-2026-12-11 14:20:00,Iced Latte,Soguk Kahve,8,155.00,1240.00,auto_seat_01,KF-2012
-2026-12-11 14:55:00,Brownie,Tatli & Firin,4,150.00,600.00,auto_seat_01,KF-2013
-2026-12-11 15:30:00,Iced Americano,Soguk Kahve,6,135.00,810.00,auto_seat_01,KF-2014
-2026-12-11 16:05:00,San Sebastian Cheesecake,Tatli & Firin,6,210.00,1260.00,auto_seat_01,KF-2015
-2026-12-11 16:40:00,Cappuccino,Sicak Kahve,5,135.00,675.00,auto_seat_01,KF-2016
-2026-12-11 17:15:00,Iced Latte,Soguk Kahve,9,155.00,1395.00,auto_seat_01,KF-2017
-2026-12-11 17:50:00,Cookie Paketi,Tezgah Onu Atistirmalik,5,75.00,375.00,counter,KF-2018
-2026-12-11 18:20:00,Filtre Kahve,Sicak Kahve,4,115.00,460.00,auto_seat_01,KF-2019
-2026-12-11 19:05:00,San Sebastian Cheesecake,Tatli & Firin,4,210.00,840.00,auto_seat_01,KF-2020
-2026-12-11 19:40:00,Flat White,Sicak Kahve,3,140.00,420.00,auto_seat_01,KF-2021
-2026-12-11 20:15:00,Sise Su 500ml,Tezgah Onu Atistirmalik,4,35.00,140.00,counter,KF-2022`;
+const CHART_PALETTE = ["#4B5882", "#10B981", "#0EA5E9", "#F59E0B", "#8B5CF6", "#EC4899"];
 
-const SAMPLE_MARKET_CSV = `timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
-2026-12-11 09:10:00,Gunluk Sut 1L,Taze Gida & Sut,8,48.00,384.00,auto_aisle_01,MK-3001
-2026-12-11 09:35:00,Tam Bugday Ekmek,Temel Gida,10,32.00,320.00,auto_aisle_01,MK-3002
-2026-12-11 10:15:00,Organik Yumurta 10lu,Taze Gida & Sut,6,95.00,570.00,auto_aisle_01,MK-3003
-2026-12-11 10:50:00,Soguk Cay 1L,Icecek & Atistirmalik,12,45.00,540.00,auto_aisle_02,MK-3004
-2026-12-11 11:25:00,Maden Suyu 6li,Icecek & Atistirmalik,9,62.00,558.00,auto_aisle_02,MK-3005
-2026-12-11 12:10:00,Hazir Salata Paketi,Taze Gida & Sut,7,130.00,910.00,auto_aisle_01,MK-3006
-2026-12-11 12:35:00,Soguk Sandvic,Taze Gida & Sut,9,115.00,1035.00,auto_aisle_01,MK-3007
-2026-12-11 12:55:00,Kasa Onu Cikolata,Kasa Onu Durtusel,14,42.00,588.00,auto_aisle_02,MK-3008
-2026-12-11 13:20:00,Enerji Icecegi 250ml,Kasa Onu Durtusel,11,55.00,605.00,auto_aisle_02,MK-3009
-2026-12-11 14:10:00,Protein Bar,Icecek & Atistirmalik,10,68.00,680.00,auto_aisle_02,MK-3010
-2026-12-11 14:45:00,Zeytinyagi 1L,Temel Gida,3,380.00,1140.00,auto_aisle_03,MK-3011
-2026-12-11 15:20:00,Cips Aile Boy,Icecek & Atistirmalik,11,58.00,638.00,auto_aisle_02,MK-3012
-2026-12-11 16:05:00,Soguk Cay 1L,Icecek & Atistirmalik,14,45.00,630.00,auto_aisle_02,MK-3013
-2026-12-11 16:40:00,Kasa Onu Cikolata,Kasa Onu Durtusel,16,42.00,672.00,auto_aisle_02,MK-3014
-2026-12-11 17:15:00,Makarna 500g,Temel Gida,15,29.00,435.00,auto_aisle_03,MK-3015
-2026-12-11 17:45:00,Gunluk Sut 1L,Taze Gida & Sut,12,48.00,576.00,auto_aisle_01,MK-3016
-2026-12-11 18:10:00,Maden Suyu 6li,Icecek & Atistirmalik,13,62.00,806.00,auto_aisle_02,MK-3017
-2026-12-11 18:40:00,Kasa Onu Sakiz,Kasa Onu Durtusel,18,28.00,504.00,auto_aisle_02,MK-3018
-2026-12-11 19:15:00,Cips Aile Boy,Icecek & Atistirmalik,12,58.00,696.00,auto_aisle_02,MK-3019
-2026-12-11 19:50:00,Hazir Salata Paketi,Taze Gida & Sut,6,130.00,780.00,auto_aisle_01,MK-3020`;
-
+/** Executive POS Revenue, Category Share Donut, Hourly Bar & Product Ratio Console. */
 export function PosEfficiencyView({ cameraId, snapshot }: PosEfficiencyViewProps) {
   const [summary, setSummary] = useState<PosSummaryReport | null>(null);
-  const [demoMode, setDemoMode] = useState(false);
   const [file, setFile] = useState<File | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -66,7 +21,7 @@ export function PosEfficiencyView({ cameraId, snapshot }: PosEfficiencyViewProps
 
   async function refresh() {
     try {
-      const s = await api.posSummary(cameraId || undefined, demoMode);
+      const s = await api.posSummary(cameraId || undefined, false);
       setSummary(s);
     } catch (err) {
       setMsg(err instanceof Error ? err.message : "POS verisi alınamadı.");
@@ -75,15 +30,17 @@ export function PosEfficiencyView({ cameraId, snapshot }: PosEfficiencyViewProps
 
   useEffect(() => {
     refresh();
-  }, [cameraId, demoMode]);
+  }, [cameraId]);
 
-  async function ingestFile(targetFile: File) {
+  async function handleUpload(e: Event) {
+    e.preventDefault();
+    if (!file) return;
     setBusy(true);
     setMsg(null);
     try {
-      const res = await api.uploadPosCsv(targetFile, cameraId || undefined);
+      const res = await api.uploadPosCsv(file, cameraId || undefined);
       setMsg(
-        `✓ ${res.filename} yüklendi: ${res.rows_ingested} satış satırı, ${fmtTry(res.total_revenue_try)} gerçek ciro SQLite veritabanına işlendi.`
+        `✓ ${res.filename} yüklendi: ${res.rows_ingested} satış satırı, ${fmtTry(res.total_revenue_try)} ciro işlendi.`
       );
       setFile(null);
       await refresh();
@@ -94,129 +51,58 @@ export function PosEfficiencyView({ cameraId, snapshot }: PosEfficiencyViewProps
     }
   }
 
-  async function handleUpload(e: Event) {
-    e.preventDefault();
-    if (!file) return;
-    await ingestFile(file);
-  }
+  const hasData = Boolean(summary && summary.total_orders > 0);
+  const totalRev = Math.max(1, summary?.total_revenue_try ?? 0);
+  const totalUnits = Math.max(1, summary?.total_units ?? 0);
 
-  async function loadSampleCsv(kind: "cafe" | "market") {
-    const content = kind === "cafe" ? SAMPLE_KAFE_CSV : SAMPLE_MARKET_CSV;
-    const fname = kind === "cafe" ? "sample_pos_kafe.csv" : "sample_pos_market.csv";
-    const sampleFile = new File([content], fname, { type: "text/csv" });
-    await ingestFile(sampleFile);
-  }
+  // Donut Chart arcs (SVG stroke-dasharray on r=52 circle, circumference = 326.73)
+  const R = 52;
+  const CIRC = 2 * Math.PI * R;
+  let runningOffset = 0;
+  const donutSegments = (summary?.category_breakdown || []).map((cat, idx) => {
+    const pct = Math.max(0, Math.min(100, cat.share_pct));
+    const dash = (pct / 100) * CIRC;
+    const seg = {
+      ...cat,
+      color: CHART_PALETTE[idx % CHART_PALETTE.length],
+      dash,
+      offset: runningOffset,
+    };
+    runningOffset += dash;
+    return seg;
+  });
 
-  function downloadSampleCsv(kind: "cafe" | "market") {
-    const content = kind === "cafe" ? SAMPLE_KAFE_CSV : SAMPLE_MARKET_CSV;
-    const fname = kind === "cafe" ? "sample_pos_kafe.csv" : "sample_pos_market.csv";
-    const blob = new Blob([content], { type: "text/csv;charset=utf-8;" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = fname;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  // Generate dynamic strategic merchandising & placement recommendations from POS + Camera data
-  const topProd = summary?.top_products?.[0];
-  const secondProd = summary?.top_products?.[1];
-  const topCat = summary?.category_breakdown?.[0];
-  const lowCat =
-    summary && summary.category_breakdown.length > 1
-      ? summary.category_breakdown[summary.category_breakdown.length - 1]
-      : null;
-  const peakHour =
-    summary && summary.hourly_sales.length > 0
-      ? [...summary.hourly_sales].sort((a, b) => b.revenue_try - a.revenue_try)[0]
-      : null;
-  const hottestZone =
-    snapshot?.hottest_region && snapshot.hottest_region !== "—"
-      ? snapshot.hottest_region
-      : isCafe
-      ? "Ana Oturma Alanı"
-      : "Ana Koridor";
-
-  const recommendations =
-    summary && summary.total_orders > 0
-      ? [
-          {
-            badge: "Yıldız Ürün & Konum",
-            tone: "emerald" as const,
-            title: topProd
-              ? `${topProd.product} (${fmt2(topProd.units)} adet · ${fmtTry(topProd.revenue_try)})`
-              : "En Çok Satan Ürün",
-            detail: isCafe
-              ? `En yüksek ciroyu getiren ürün ${topProd?.product || "—"}. Sipariş tezgahının göz hizasına ve "${hottestZone}" bölgesindeki masa üstü QR menü ekranının ilk sırasına sabitlenmeli; yanında ${secondProd?.product || "tatlı"} ile ikili menü sunulmalı.`
-              : `En çok satan ürün ${topProd?.product || "—"}. Kamera yoğunluğunun en yüksek olduğu "${hottestZone}" koridorunda göz hizası (120–150 cm) rafına ve koridor başı (end-cap) standına yerleştirilerek sepet dönüşümü artırılmalı.`,
-          },
-          {
-            badge: "Çapraz Satış & Dürtüsel Raf",
-            tone: "indigo" as const,
-            title: isCafe
-              ? "Tezgah Önü & Kuyruk Bekleme Alanı Değerlendirmesi"
-              : "Kasa Kuyruğu Dürtüsel Satış Yerleşimi",
-            detail: isCafe
-              ? `Müşteriler sipariş verirken ortalama bekleme süresinde tezgah önündeki yüksek marjlı atıştırmalıklara (Cookie, Kruvasan) yönlendirilebilir; "${topCat?.category || "Ana"}" kategorisi %${fmt2(topCat?.share_pct ?? 0)} pay ile lokomotif konumda.`
-              : `Kasa bekleme koridoruna düşük fiyatlı yüksek marjlı ürünler (çikolata, sakız, enerji içeceği) yerleştirilerek kuyruk bekleme süresi ek ciroya dönüştürülmeli; ortalama sepet (${fmtTry(summary.avg_basket_try)}) %12–18 artırılabilir.`,
-          },
-          {
-            badge: "Büyüme Fırsatı",
-            tone: "amber" as const,
-            title: lowCat
-              ? `Düşük Paylı Kategori: ${lowCat.category} (%${fmt2(lowCat.share_pct)})`
-              : "Kategori Dengeleme Fırsatı",
-            detail: lowCat
-              ? `"${lowCat.category}" kategorisi toplam cironun yalnızca %${fmt2(lowCat.share_pct)} kadarını oluşturuyor. Bu ürünleri düşük trafikli raflardan alıp "${hottestZone}" girişine yakın çapraz satış standına taşıyarak görünürlük artırılmalı.`
-              : "Tüm kategoriler dengeli dağılıyor.",
-          },
-          {
-            badge: "Vardiya & Kampanya Zamanı",
-            tone: "indigo" as const,
-            title: peakHour
-              ? `Zirve Satış Saati: ${peakHour.hour} (${fmtTry(peakHour.revenue_try)})`
-              : "Vardiya Planlama",
-            detail: peakHour
-              ? `En yüksek satış ${peakHour.hour} diliminde (${fmt2(peakHour.units)} ürün). Bu saatte en az ${fmt2(peakHour.recommended_staff)} personel görevlendirilmeli; sakin saatlerde ise "Mutlu Saat / İkili Menü" kampanyası ile masa/koridor doluluğu dengelenmeli.`
-              : "Saatlik dağılım verisi bekleniyor.",
-          },
-        ]
-      : [];
+  // Hourly Bar Chart geometry
+  const hourly = summary?.hourly_sales || [];
+  const maxHourRev = Math.max(1, ...hourly.map((h) => h.revenue_try));
+  const topProducts = summary?.top_products || [];
+  const maxProdRev = Math.max(1, ...topProducts.map((p) => p.revenue_try));
 
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: "18px" }}>
-      {/* 1. Clean POS CSV Upload & 1-Click Sample Loader Card */}
-      <div class="surface-card" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "14px" }}>
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "10px" }}>
-          <div>
-            <h3 style={{ fontSize: "15px", fontWeight: 700, color: "#111827" }}>
-              POS Satış CSV Yükleme &amp; Hazır Sunum Veri Setleri
-            </h3>
-            <p style={{ fontSize: "12.5px", color: "var(--text-muted)", marginTop: "2px" }}>
-              Kendi kasa <code>.csv</code> dosyanızı yükleyebilir veya sunum için hazırlanan gerçekçi <strong>Kafe / Market POS</strong> veri setlerini tek tıkla içeri aktarabilirsiniz.
-            </p>
-          </div>
-          <span
-            class={`status-pill ${
-              summary?.source === "csv"
-                ? "emerald"
-                : summary?.source === "demo"
-                ? "amber"
-                : "indigo"
-            }`}
-          >
-            Kaynak:{" "}
-            {summary?.source === "csv"
-              ? "Gerçek POS CSV (SQLite)"
-              : summary?.source === "demo"
-              ? "Örnek Projeksiyon"
-              : "Yüklenmedi (Sıfır Sahte Veri)"}
+      {/* 1. Clean Top Upload & Context Strip */}
+      <div
+        class="surface-card"
+        style={{
+          padding: "16px 20px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "12px",
+        }}
+      >
+        <div style={{ display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+          <span class="status-pill indigo">{isCafe ? "Kafe POS" : "Market POS"}</span>
+          <span style={{ fontWeight: 700, fontSize: "14px", color: "#111827" }}>
+            {snapshot?.camera_name || "Aktif Kamera"}
+          </span>
+          <span class={`status-pill ${summary?.source === "csv" ? "emerald" : "indigo"}`}>
+            {summary?.source === "csv" ? "CSV Yüklü (SQLite)" : "Veri Bekleniyor"}
           </span>
         </div>
 
-        {/* Styled File Picker + Quick Sample Buttons */}
-        <form onSubmit={handleUpload} style={{ display: "flex", gap: "10px", alignItems: "center", flexWrap: "wrap" }}>
+        <form onSubmit={handleUpload} style={{ display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" }}>
           <input
             ref={csvInputRef}
             type="file"
@@ -229,190 +115,315 @@ export function PosEfficiencyView({ cameraId, snapshot }: PosEfficiencyViewProps
             class="btn btn-sm btn-outline"
             onClick={() => csvInputRef.current?.click()}
           >
-            📄 {file ? file.name : "Bilgisayardan CSV Seç"}
+            {file ? file.name : "POS CSV Dosyası Seç"}
           </button>
           <button type="submit" class="btn btn-sm btn-primary" disabled={busy || !file}>
-            {busy ? "İşleniyor..." : "Seçili CSV'yi Yükle"}
-          </button>
-
-          <div style={{ width: "1px", height: "22px", background: "var(--border-subtle)", margin: "0 2px" }} />
-
-          <button
-            type="button"
-            class="btn btn-sm btn-outline"
-            disabled={busy}
-            onClick={() => loadSampleCsv(isCafe ? "cafe" : "market")}
-          >
-            ⚡ {isCafe ? "Örnek Kafe POS Yükle" : "Örnek Market POS Yükle"}
-          </button>
-          <button
-            type="button"
-            class="btn btn-sm btn-outline"
-            onClick={() => downloadSampleCsv(isCafe ? "cafe" : "market")}
-          >
-            ↓ {isCafe ? "Kafe CSV İndir" : "Market CSV İndir"}
+            {busy ? "Yükleniyor..." : "CSV Yükle"}
           </button>
         </form>
-
-        {msg && (
-          <div
-            style={{
-              fontSize: "12px",
-              fontWeight: 600,
-              color: "var(--emerald-text)",
-              background: "var(--emerald-bg)",
-              padding: "8px 12px",
-              borderRadius: "8px",
-            }}
-          >
-            {msg}
-          </div>
-        )}
       </div>
 
-      {/* 2. KPI Summary Row */}
+      {msg && (
+        <div
+          style={{
+            padding: "9px 14px",
+            borderRadius: "9px",
+            background: "var(--emerald-bg)",
+            color: "var(--emerald-text)",
+            fontSize: "12px",
+            fontWeight: 600,
+          }}
+        >
+          {msg}
+        </div>
+      )}
+
+      {/* 2. 4-Column Executive KPI Well */}
       {summary && (
+        <div class="kpi-well">
+          <div class="surface-card" style={{ padding: "14px 16px" }}>
+            <div class="metric-label">Toplam Ciro</div>
+            <div class="tabular-nums" style={{ fontSize: "23px", fontWeight: 700, color: "var(--emerald-text)", marginTop: "4px" }}>
+              {fmtTry(summary.total_revenue_try)}
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+              {fmt2(summary.active_hours)} aktif saat dilimi
+            </div>
+          </div>
+          <div class="surface-card" style={{ padding: "14px 16px" }}>
+            <div class="metric-label">Toplam Sipariş</div>
+            <div class="tabular-nums" style={{ fontSize: "23px", fontWeight: 700, marginTop: "4px" }}>
+              {fmt2(summary.total_orders)}
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+              Fatura / fiş adedi
+            </div>
+          </div>
+          <div class="surface-card" style={{ padding: "14px 16px" }}>
+            <div class="metric-label">Satılan Ürün Adedi</div>
+            <div class="tabular-nums" style={{ fontSize: "23px", fontWeight: 700, marginTop: "4px" }}>
+              {fmt2(summary.total_units)}
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+              {fmt2(topProducts.length)} farklı ürün çeşidi
+            </div>
+          </div>
+          <div class="surface-card" style={{ padding: "14px 16px" }}>
+            <div class="metric-label">Ortalama Sepet</div>
+            <div class="tabular-nums" style={{ fontSize: "23px", fontWeight: 700, color: "#4B5882", marginTop: "4px" }}>
+              {fmtTry(summary.avg_basket_try)}
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--text-muted)", marginTop: "2px" }}>
+              Sipariş başı ortalama tutar
+            </div>
+          </div>
+        </div>
+      )}
+
+      {!hasData ? (
+        <div
+          class="surface-card"
+          style={{
+            padding: "36px 24px",
+            textAlign: "center",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: "10px",
+          }}
+        >
+          <div style={{ fontWeight: 700, fontSize: "15px", color: "#111827" }}>
+            Bu kamera için henüz POS CSV verisi yüklenmedi
+          </div>
+          <p style={{ fontSize: "12.5px", color: "var(--text-muted)", maxWidth: "520px" }}>
+            Sağ üstteki <strong>POS CSV Dosyası Seç</strong> butonundan <code>pos_csvs/</code> klasöründeki Kafe veya Market CSV dosyalarını yüklediğinizde saatlik ciro, kategori payı ve ürün satış oranları otomatik grafikleştirilir.
+          </p>
+        </div>
+      ) : (
         <>
-          <div class="kpi-well">
-            <div class="surface-card" style={{ padding: "14px 16px" }}>
-              <div class="metric-label">Toplam Sipariş</div>
-              <div class="tabular-nums" style={{ fontSize: "24px", fontWeight: 700, marginTop: "4px" }}>
-                {fmt2(summary.total_orders)}
+          {/* 3. 7 / 5 Bento Charts: Hourly Revenue Bar Chart | Category Revenue Share Donut */}
+          <div class="bento-split">
+            {/* Left (7 cols): Hourly Revenue Distribution SVG Bar Chart */}
+            <div class="surface-card" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div>
+                  <div style={{ fontWeight: 700, fontSize: "14px", color: "#111827" }}>
+                    Saatlik Ciro Dağılımı (₺)
+                  </div>
+                  <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                    Saat dilimlerine göre toplam satış tutarı ve adet dağılımı
+                  </div>
+                </div>
+                <span class="tag-chip mono-code">Maks: {fmtTry(maxHourRev)}</span>
+              </div>
+
+              <div
+                style={{
+                  background: "#FAFBFD",
+                  border: "1px solid var(--border-subtle)",
+                  borderRadius: "10px",
+                  padding: "14px 12px 10px",
+                }}
+              >
+                <div
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-end",
+                    gap: "8px",
+                    height: "156px",
+                    paddingBottom: "4px",
+                  }}
+                >
+                  {hourly.map((h) => {
+                    const pct = Math.max(6, (h.revenue_try / maxHourRev) * 100);
+                    const isPeak = h.revenue_try === maxHourRev;
+                    return (
+                      <div
+                        key={h.hour}
+                        style={{
+                          flex: 1,
+                          display: "flex",
+                          flexDirection: "column",
+                          alignItems: "center",
+                          gap: "5px",
+                          height: "100%",
+                          justifyContent: "flex-end",
+                          minWidth: 0,
+                        }}
+                        title={`${h.hour}: ${fmtTry(h.revenue_try)} · ${fmt2(h.units)} adet`}
+                      >
+                        <span
+                          class="mono-code"
+                          style={{
+                            fontSize: "9.5px",
+                            fontWeight: 600,
+                            color: isPeak ? "#4B5882" : "var(--text-faint)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {fmt2(h.revenue_try / 1000)}k
+                        </span>
+                        <div
+                          style={{
+                            width: "100%",
+                            maxWidth: "34px",
+                            height: `${pct}%`,
+                            borderRadius: "6px 6px 2px 2px",
+                            background: isPeak
+                              ? "linear-gradient(180deg, #4B5882 0%, #6474A8 100%)"
+                              : "linear-gradient(180deg, #CBD5E1 0%, #E2E8F0 100%)",
+                            transition: "height 0.25s ease",
+                          }}
+                        />
+                        <span
+                          class="mono-code"
+                          style={{
+                            fontSize: "9.5px",
+                            color: "var(--text-muted)",
+                            whiteSpace: "nowrap",
+                          }}
+                        >
+                          {h.hour.slice(0, 2)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
-            <div class="surface-card" style={{ padding: "14px 16px" }}>
-              <div class="metric-label">Satılan Ürün Adedi</div>
-              <div class="tabular-nums" style={{ fontSize: "24px", fontWeight: 700, marginTop: "4px" }}>
-                {fmt2(summary.total_units)}
+
+            {/* Right (5 cols): Category Revenue Share SVG Donut Chart */}
+            <div class="surface-card" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: "14px", color: "#111827" }}>
+                  Kategori Ciro Oranları
+                </div>
+                <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                  Toplam ciro içindeki kategori payı dağılımı
+                </div>
               </div>
-            </div>
-            <div class="surface-card" style={{ padding: "14px 16px" }}>
-              <div class="metric-label">Toplam Gerçek Ciro</div>
-              <div class="tabular-nums" style={{ fontSize: "24px", fontWeight: 700, color: "var(--emerald-text)", marginTop: "4px" }}>
-                {fmtTry(summary.total_revenue_try)}
-              </div>
-            </div>
-            <div class="surface-card" style={{ padding: "14px 16px" }}>
-              <div class="metric-label">Ortalama Sepet</div>
-              <div class="tabular-nums" style={{ fontSize: "24px", fontWeight: 700, marginTop: "4px" }}>
-                {fmtTry(summary.avg_basket_try)}
+
+              <div style={{ display: "flex", alignItems: "center", gap: "18px", flexWrap: "wrap" }}>
+                <div style={{ position: "relative", width: "136px", height: "136px", flexShrink: 0 }}>
+                  <svg viewBox="0 0 136 136" style={{ width: "136px", height: "136px", transform: "rotate(-90deg)" }}>
+                    <circle cx="68" cy="68" r={R} fill="none" stroke="#F1F5F9" stroke-width="18" />
+                    {donutSegments.map((seg) => (
+                      <circle
+                        key={seg.category}
+                        cx="68"
+                        cy="68"
+                        r={R}
+                        fill="none"
+                        stroke={seg.color}
+                        stroke-width="18"
+                        stroke-dasharray={`${seg.dash} ${CIRC - seg.dash}`}
+                        stroke-dashoffset={-seg.offset}
+                      />
+                    ))}
+                  </svg>
+                  <div
+                    style={{
+                      position: "absolute",
+                      inset: 0,
+                      display: "flex",
+                      flexDirection: "column",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      pointerEvents: "none",
+                    }}
+                  >
+                    <span style={{ fontSize: "9.5px", color: "var(--text-muted)", fontWeight: 600 }}>TOPLAM</span>
+                    <span class="tabular-nums" style={{ fontSize: "13px", fontWeight: 700, color: "#111827" }}>
+                      {fmtTry(summary?.total_revenue_try)}
+                    </span>
+                  </div>
+                </div>
+
+                <div style={{ flex: 1, minWidth: "150px", display: "flex", flexDirection: "column", gap: "8px" }}>
+                  {donutSegments.map((seg) => (
+                    <div
+                      key={seg.category}
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: "8px",
+                        fontSize: "12px",
+                      }}
+                    >
+                      <div style={{ display: "flex", alignItems: "center", gap: "7px", minWidth: 0 }}>
+                        <span
+                          style={{
+                            width: "9px",
+                            height: "9px",
+                            borderRadius: "3px",
+                            background: seg.color,
+                            flexShrink: 0,
+                          }}
+                        />
+                        <span style={{ fontWeight: 600, color: "#111827", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                          {seg.category}
+                        </span>
+                      </div>
+                      <span class="mono-code" style={{ fontWeight: 700, color: "var(--text-secondary)", flexShrink: 0 }}>
+                        %{fmt2(seg.share_pct)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           </div>
 
-          {/* 3. Strategic Product & Location Placement Advisor */}
-          {recommendations.length > 0 && (
-            <div class="surface-card" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
-              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: "14.5px", color: "#111827" }}>
-                    🎯 Stratejik Ürün, Raf &amp; Lokasyon Önerileri (Kamera + POS Füzyonu)
-                  </div>
-                  <div style={{ fontSize: "12px", color: "var(--text-muted)", marginTop: "2px" }}>
-                    Aktif kamera ({snapshot?.camera_name || "—"}) yoğunluk bölgeleri ile POS satış dağılımı birleştirilerek üretilmiştir.
-                  </div>
+          {/* 4. Product Sales & Revenue Ratio Horizontal Bar Breakdown */}
+          <div class="surface-card" style={{ padding: "18px 20px", display: "flex", flexDirection: "column", gap: "12px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: "8px" }}>
+              <div>
+                <div style={{ fontWeight: 700, fontSize: "14px", color: "#111827" }}>
+                  Ürün Bazlı Satış &amp; Ciro Oranları
                 </div>
-                <span class="status-pill emerald">
-                  En Yoğun Bölge: {hottestZone}
-                </span>
+                <div style={{ fontSize: "11.5px", color: "var(--text-muted)", marginTop: "2px" }}>
+                  Her ürünün toplam ciro ve toplam satılan adet içindeki yüzdesel payı
+                </div>
               </div>
-
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(260px, 1fr))", gap: "12px" }}>
-                {recommendations.map((rec, i) => (
-                  <div
-                    key={i}
-                    style={{
-                      padding: "13px 15px",
-                      borderRadius: "10px",
-                      background: "var(--bg-subtle)",
-                      border: "1px solid var(--border-subtle)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "6px",
-                    }}
-                  >
-                    <span class={`status-pill ${rec.tone}`} style={{ alignSelf: "flex-start" }}>
-                      {rec.badge}
-                    </span>
-                    <div style={{ fontWeight: 700, fontSize: "13px", color: "#111827" }}>
-                      {rec.title}
-                    </div>
-                    <p style={{ fontSize: "12px", color: "var(--text-secondary)", lineHeight: 1.48 }}>
-                      {rec.detail}
-                    </p>
-                  </div>
-                ))}
-              </div>
+              <span class="tag-chip">{topProducts.length} ürün</span>
             </div>
-          )}
 
-          {/* 4. Top Products Ranking */}
-          {summary.top_products.length > 0 && (
-            <div class="surface-card" style={{ padding: "16px 18px", display: "flex", flexDirection: "column", gap: "10px" }}>
-              <div style={{ fontWeight: 700, fontSize: "14px", color: "#111827" }}>
-                En Çok Satan Ürünler &amp; Önerilen Konum
-              </div>
-              <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "10px" }}>
-                {summary.top_products.slice(0, 6).map((p, idx) => (
-                  <div
-                    key={p.product}
-                    style={{
-                      padding: "11px 13px",
-                      borderRadius: "10px",
-                      background: "var(--bg-subtle)",
-                      border: "1px solid var(--border-subtle)",
-                      display: "flex",
-                      flexDirection: "column",
-                      gap: "4px",
-                    }}
-                  >
-                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <span style={{ fontWeight: 700, fontSize: "12.5px" }}>
-                        #{idx + 1} {p.product}
-                      </span>
-                      <span class="status-pill emerald">{fmtTry(p.revenue_try)}</span>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              {topProducts.slice(0, 8).map((p, idx) => {
+                const revShare = (p.revenue_try / totalRev) * 100;
+                const unitShare = (p.units / totalUnits) * 100;
+                const barWidth = Math.max(4, (p.revenue_try / maxProdRev) * 100);
+                const color = CHART_PALETTE[idx % CHART_PALETTE.length];
+                return (
+                  <div key={p.product} style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "10px", flexWrap: "wrap" }}>
+                      <div style={{ display: "flex", alignItems: "center", gap: "8px" }}>
+                        <span class="mono-code" style={{ fontSize: "11px", fontWeight: 700, color: "var(--text-faint)", width: "20px" }}>
+                          #{idx + 1}
+                        </span>
+                        <span style={{ fontWeight: 700, fontSize: "13px", color: "#111827" }}>{p.product}</span>
+                        <span class="tag-chip">{p.category}</span>
+                      </div>
+                      <div style={{ display: "flex", alignItems: "center", gap: "12px", fontSize: "12px" }}>
+                        <span style={{ color: "var(--text-muted)" }}>
+                          <strong>{fmt2(p.units)}</strong> adet (%{fmt2(unitShare)})
+                        </span>
+                        <span class="tabular-nums" style={{ fontWeight: 700, color: "#111827", minWidth: "74px", textAlign: "right" }}>
+                          {fmtTry(p.revenue_try)}
+                        </span>
+                        <span class="status-pill indigo mono-code" style={{ minWidth: "56px", justifyContent: "center" }}>
+                          %{fmt2(revShare)}
+                        </span>
+                      </div>
                     </div>
-                    <div style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
-                      {p.category} · <strong>{fmt2(p.units)} adet</strong>
-                    </div>
-                    <div style={{ fontSize: "11px", color: "var(--accent-indigo)", fontWeight: 600, marginTop: "2px" }}>
-                      Öneri:{" "}
-                      {idx < 2
-                        ? `${hottestZone} / Göz Hizası`
-                        : idx < 4
-                        ? isCafe
-                          ? "Tezgah Önü / QR Menü Öne Çıkar"
-                          : "Kasa Kuyruğu / Koridor Başı"
-                        : "Çapraz Satış İkili Menü"}
+                    <div style={{ height: "7px", borderRadius: "999px", background: "#EEF0F5", overflow: "hidden" }}>
+                      <div style={{ width: `${barWidth}%`, height: "100%", borderRadius: "999px", background: color }} />
                     </div>
                   </div>
-                ))}
-              </div>
+                );
+              })}
             </div>
-          )}
-
-          {/* 5. Category Breakdown Cards */}
-          <div class="card-grid-3">
-            {summary.category_breakdown.map((c) => (
-              <DetailMetricCard
-                key={c.category}
-                icon="📊"
-                title={c.category}
-                subtitle="POS Kategori Dönüşümü"
-                code={`PAY: %${fmt2(c.share_pct)}`}
-                badgeText={`%${fmt2(c.share_pct)} Ciro Payı`}
-                badgeTone="emerald"
-                tags={[`${fmt2(c.orders)} Sipariş`, `${fmt2(c.units)} Adet`]}
-                progressLabel="Ciro Payı"
-                progressPct={c.share_pct}
-                progressRight={`%${fmt2(c.share_pct)}`}
-                metrics={[
-                  { label: "Sipariş", value: fmt2(c.orders) },
-                  { label: "Adet", value: fmt2(c.units) },
-                  { label: "Ciro", value: fmtTry(c.revenue_try) },
-                ]}
-              />
-            ))}
           </div>
         </>
       )}

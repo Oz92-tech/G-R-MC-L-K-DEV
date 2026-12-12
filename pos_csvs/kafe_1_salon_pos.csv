@@ -1,0 +1,18 @@
+timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
+2026-12-12 08:15:00,Filtre Kahve,Sicak Kahve,5,115.00,575.00,auto_seat_01,KF1-101
+2026-12-12 08:45:00,Taze Kruvasan,Tatli & Firin,4,105.00,420.00,auto_seat_01,KF1-102
+2026-12-12 09:20:00,Flat White,Sicak Kahve,6,140.00,840.00,auto_seat_01,KF1-103
+2026-12-12 09:50:00,Cappuccino,Sicak Kahve,5,135.00,675.00,auto_seat_01,KF1-104
+2026-12-12 10:30:00,Iced Latte,Soguk Kahve,8,155.00,1240.00,auto_seat_01,KF1-105
+2026-12-12 11:10:00,Cookie Paketi,Atistirmalik,6,75.00,450.00,counter,KF1-106
+2026-12-12 12:05:00,Soguk Sandvic,Hizli Yiyecek,7,165.00,1155.00,counter,KF1-107
+2026-12-12 12:40:00,Iced Americano,Soguk Kahve,9,135.00,1215.00,auto_seat_01,KF1-108
+2026-12-12 13:15:00,San Sebastian Cheesecake,Tatli & Firin,6,210.00,1260.00,auto_seat_01,KF1-109
+2026-12-12 14:20:00,Iced Latte,Soguk Kahve,10,155.00,1550.00,auto_seat_01,KF1-110
+2026-12-12 15:10:00,Brownie,Tatli & Firin,5,150.00,750.00,auto_seat_01,KF1-111
+2026-12-12 16:05:00,Cold Brew,Soguk Kahve,6,145.00,870.00,auto_seat_01,KF1-112
+2026-12-12 17:15:00,Iced Latte,Soguk Kahve,11,155.00,1705.00,auto_seat_01,KF1-113
+2026-12-12 17:45:00,San Sebastian Cheesecake,Tatli & Firin,7,210.00,1470.00,auto_seat_01,KF1-114
+2026-12-12 18:30:00,Filtre Kahve,Sicak Kahve,6,115.00,690.00,auto_seat_01,KF1-115
+2026-12-12 19:20:00,Tiramisu,Tatli & Firin,4,195.00,780.00,auto_seat_01,KF1-116
+2026-12-12 20:10:00,Sise Su 500ml,Atistirmalik,5,35.00,175.00,counter,KF1-117

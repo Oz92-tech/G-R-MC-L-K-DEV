@@ -126,8 +126,8 @@ export function App() {
       subtitle: "İşletme tipine göre ayrılmış kapı sayacı, akıllı masa, kasa yönlendirme ve ortam sensörlerini yönetin ve simüle edin.",
     },
     pos: {
-      title: "POS Satış Füzyonu & Ürün Yerleşim Danışmanı",
-      subtitle: "Kamera ziyaretçi yoğunluğu ile kasa CSV satış verilerini birleştirerek ürün yerleşimi ve vardiya önerileri üretin.",
+      title: "POS Satış Füzyonu & Ciro Analizi",
+      subtitle: "Kamera ziyaretçi yoğunluğu ile kasa CSV satış verilerini tek ekranda inceleyin.",
     },
     settings: {
       title: "Analitik Motoru & Algılama Eşikleri",

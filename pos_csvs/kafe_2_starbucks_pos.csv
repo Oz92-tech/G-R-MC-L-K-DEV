@@ -1,0 +1,16 @@
+timestamp,product,category,quantity,unit_price_try,total_try,zone_id,order_id
+2026-12-12 08:30:00,Caramel Macchiato,Ozel Kahve,5,175.00,875.00,auto_seat_01,SB-201
+2026-12-12 09:10:00,Americano,Sicak Kahve,7,130.00,910.00,auto_seat_01,SB-202
+2026-12-12 09:45:00,Peynirli Pogaca,Firin & Sandvic,6,95.00,570.00,counter,SB-203
+2026-12-12 10:25:00,Iced White Mocha,Ozel Kahve,9,185.00,1665.00,auto_seat_01,SB-204
+2026-12-12 11:30:00,Matcha Latte,Ozel Kahve,5,190.00,950.00,auto_seat_01,SB-205
+2026-12-12 12:15:00,Hindi Fumeli Sandvic,Firin & Sandvic,8,180.00,1440.00,counter,SB-206
+2026-12-12 12:50:00,Iced Americano,Soguk Kahve,10,135.00,1350.00,auto_seat_01,SB-207
+2026-12-12 13:40:00,Limonlu Cheesecake,Tatli,6,195.00,1170.00,auto_seat_01,SB-208
+2026-12-12 14:30:00,Iced White Mocha,Ozel Kahve,11,185.00,2035.00,auto_seat_01,SB-209
+2026-12-12 15:20:00,Frappuccino,Soguk Kahve,7,195.00,1365.00,auto_seat_01,SB-210
+2026-12-12 16:15:00,Mozaik Pasta,Tatli,5,160.00,800.00,auto_seat_01,SB-211
+2026-12-12 17:10:00,Caramel Macchiato,Ozel Kahve,9,175.00,1575.00,auto_seat_01,SB-212
+2026-12-12 18:05:00,Iced Americano,Soguk Kahve,8,135.00,1080.00,auto_seat_01,SB-213
+2026-12-12 19:00:00,Cikolatali Muffin,Tatli,6,120.00,720.00,counter,SB-214
+2026-12-12 19:50:00,Filtre Kahve,Sicak Kahve,5,115.00,575.00,auto_seat_01,SB-215
