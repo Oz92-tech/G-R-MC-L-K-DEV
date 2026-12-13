@@ -20,6 +20,7 @@ from cv_engine.cafe_mode import (
     format_timestamp_mmss,
     normalize_zone_type,
 )
+from cv_engine.depth_estimator import DepthEstimator, sample_box_depth, sample_polygon_depth
 from cv_engine.detector import RFDetrDetector
 from cv_engine.dynamic_queue import DynamicQueueTracker
 from cv_engine.human_filter import (
@@ -32,7 +33,10 @@ from cv_engine.human_filter import (
     suppress_non_human_conflicts,
 )
 from cv_engine.line_counter import DoorLineCounter
+from cv_engine.pose_estimator import PoseEstimator, PoseObservation, draw_pose_skeleton
 from cv_engine.privacy import blur_person_heads
+from cv_engine.reid_tracker import ReIDTrackStabilizer
+from cv_engine.self_learning import SelfLearningEngine
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
@@ -385,6 +389,8 @@ class FrameStepResult:
     footpoints_norm: list[list[float]] | None = None
     head_boxes_norm: list[list[float]] | None = None
     table_statuses: dict[str, str] | None = None
+    seated_count: int = 0
+    standing_count: int = 0
 
 
 class FramePipelineSession:
@@ -401,6 +407,35 @@ class FramePipelineSession:
         self.sec_per_step = 1.0 / max(0.5, config.eff_fps)
 
         self.detector = RFDetrDetector(variant=self.rfdetr_variant, device=self.device)
+        self.pose_enabled = bool(self.settings.get("pose_enabled", True))
+        self.sahi_enabled = bool(self.settings.get("sahi_enabled", True))
+        self.depth_enabled = bool(self.settings.get("depth_enabled", True))
+        self._pose_estimator: PoseEstimator | None = None
+        if self.pose_enabled:
+            try:
+                self._pose_estimator = PoseEstimator(device=self.device)
+            except Exception:
+                self._pose_estimator = None
+        self._depth_estimator: DepthEstimator | None = None
+        if self.depth_enabled:
+            try:
+                self._depth_estimator = DepthEstimator(device=self.device)
+            except Exception:
+                self._depth_estimator = None
+        self._pose_cache: dict[int, PoseObservation] = {}
+        self._depth_cache: dict[int, float] = {}
+        self._table_depths: dict[str, float] = {}
+        self._last_depth_map: np.ndarray | None = None
+        self._reid = ReIDTrackStabilizer(
+            max_lost_frames=max(30, round(6.0 * max(1.0, config.eff_fps)))
+        )
+        # Lightweight Static Ghost / Mannequin / Reflection Suppressor (<0.4 ms CPU)
+        self._ghost_history: dict[int, list[tuple[float, float]]] = defaultdict(list)
+        self._suppressed_ghost_ids: set[int] = set()
+        self.self_learner = SelfLearningEngine(
+            camera_id=config.camera_id,
+            memory=self.settings.get("_camera_memory") if isinstance(self.settings.get("_camera_memory"), dict) else None,
+        )
         self.tracker = create_human_tracker(config.eff_fps)
         self._heatmap_annotator = (
             sv.HeatMapAnnotator(
@@ -507,6 +542,7 @@ class FramePipelineSession:
             self.zone_occ_sum.setdefault(zid, 0)
         if self._initialized_dims:
             self._rebuild_polygons()
+            self._table_depths.clear()
             if self.zone_tracker is not None:
                 self.zone_tracker.update_zones(self.zones_cfg, self.raw_polys)
             if self.door_counter is not None:
@@ -541,6 +577,13 @@ class FramePipelineSession:
     def reset_for_loop(self) -> None:
         """Reset tracker, door line, zone analytics, dynamic queue, and counters when video wraps."""
         self.tracker = create_human_tracker(self.cfg.eff_fps)
+        self._reid.reset()
+        self._ghost_history.clear()
+        self._suppressed_ghost_ids.clear()
+        self._pose_cache.clear()
+        self._depth_cache.clear()
+        self._table_depths.clear()
+        self._last_depth_map = None
         self.heatmap_bg = None
         if self._initialized_dims:
             self.heat_accum = np.zeros((self.target_h, self.target_w), dtype=np.float32)
@@ -567,8 +610,9 @@ class FramePipelineSession:
         track_real_hour: bool = False,
         timeline_label: str | None = None,
         record_timeline: bool = True,
+        instant_mode: bool = False,
     ) -> FrameStepResult:
-        """Execute single-pass RF-DETR -> geometric filter -> HeadTrack ByteTrack -> zones/queue -> Clean HUD."""
+        """Execute RF-DETR (+ Regional SAHI) -> Pose -> HeadTrack ByteTrack -> zones/queue -> Clean HUD."""
         h0, w0 = frame_bgr.shape[:2]
         self._ensure_initialized(w0, h0)
         assert (
@@ -583,23 +627,172 @@ class FramePipelineSession:
             else frame_bgr
         )
 
-        tracked_xyxy, tracked_head_xyxy, track_ids, rejected_step = self._detect_and_track(frame)
+        tracked_xyxy, tracked_head_xyxy, raw_track_ids, rejected_step = self._detect_and_track(
+            frame, instant_mode=instant_mode
+        )
         self.filtered_non_humans += rejected_step
 
+        # Run Depth Anything V2 Small on instant frames, frame 0, or every 4th video/live frame.
+        depth_map: np.ndarray | None = self._last_depth_map
+        if self._depth_estimator is not None and (
+            instant_mode or frame_idx == 0 or depth_map is None or (frame_idx % 4 == 0)
+        ):
+            try:
+                depth_map = self._depth_estimator.estimate(frame)
+                self._last_depth_map = depth_map
+            except Exception:
+                depth_map = self._last_depth_map
+
+        # Precompute static 3D depth for every table polygon once per layout.
+        if depth_map is not None and not self._table_depths and self.raw_polys:
+            for zid, poly_pts in self.raw_polys:
+                self._table_depths[zid] = sample_polygon_depth(depth_map, poly_pts)
+
+        # Sample per-box 3D depth before ReID stabilization so occlusion matching is depth-gated.
+        box_depths: list[float] | None = None
+        if depth_map is not None and len(tracked_xyxy) > 0:
+            box_depths = [sample_box_depth(depth_map, b) for b in tracked_xyxy]
+
+        # Stabilize track IDs: reconciles Frame-0 provisional IDs (900001+) & recovers occluded IDs.
+        if instant_mode or len(tracked_xyxy) == 0:
+            track_ids = raw_track_ids
+        else:
+            is_prov = bool(len(raw_track_ids) > 0 and int(raw_track_ids[0]) >= 900000)
+            track_ids = self._reid.stabilize(
+                frame,
+                frame_idx,
+                tracked_xyxy,
+                raw_track_ids,
+                depths=box_depths,
+                is_provisional=is_prov,
+            )
+
+        depths_by_tid: dict[int, float] = {}
+        if len(track_ids) > 0:
+            for idx_t, raw_tid in enumerate(track_ids):
+                tid_i = int(raw_tid)
+                if box_depths is not None:
+                    self._depth_cache[tid_i] = box_depths[idx_t]
+                    depths_by_tid[tid_i] = box_depths[idx_t]
+                elif tid_i in self._depth_cache:
+                    depths_by_tid[tid_i] = self._depth_cache[tid_i]
+
+        # Run RTMPose-m (or KeypointRCNN fallback) on instant frames, frame 0, or every 2nd frame.
+        poses_by_tid: dict[int, PoseObservation] = {}
+        if self._pose_estimator is not None and len(tracked_xyxy) > 0:
+            pose_stride = 1 if len(tracked_xyxy) <= 5 else 2
+            if instant_mode or frame_idx == 0 or (frame_idx % pose_stride == 0):
+                try:
+                    obs_list = self._pose_estimator.estimate_for_boxes(frame, tracked_xyxy)
+                    for raw_tid, obs in zip(track_ids, obs_list):
+                        tid_i = int(raw_tid)
+                        if obs is not None:
+                            self._pose_cache[tid_i] = obs
+                except Exception:
+                    pass
+            for raw_tid in track_ids:
+                tid_i = int(raw_tid)
+                cached_pose = self._pose_cache.get(tid_i)
+                if cached_pose is not None:
+                    poses_by_tid[tid_i] = cached_pose
+
         t_sec = round(frame_idx * self.sec_per_step, 1)
-        zone_info = self.zone_tracker.update(frame_idx, tracked_xyxy, track_ids)
+        zone_info = self.zone_tracker.update(
+            frame_idx,
+            tracked_xyxy,
+            track_ids,
+            poses_by_tid=poses_by_tid,
+            depths_by_tid=depths_by_tid,
+            table_depths=self._table_depths,
+            instant_mode=instant_mode or (frame_idx == 0),
+        )
         excluded_ids: set[int] = zone_info["excluded_ids"]
 
         door_info = self.door_counter.update(tracked_xyxy, track_ids, excluded_ids, t_sec)
 
         cust_mask = np.array([int(t) not in excluded_ids for t in track_ids], dtype=bool)
+        # Static Ghost / Mannequin / Reflection Suppressor: filter completely frozen non-table/non-queue tracks
+        if not instant_mode and len(track_ids) > 0:
+            table_assigned_tids: set[int] = set()
+            for tids_list in (zone_info.get("table_customer_ids") or {}).values():
+                table_assigned_tids.update(int(x) for x in tids_list)
+            for idx_g, (box_g, raw_tid_g) in enumerate(zip(tracked_xyxy, track_ids)):
+                tid_g = int(raw_tid_g)
+                if not cust_mask[idx_g] or tid_g in table_assigned_tids:
+                    self._ghost_history.pop(tid_g, None)
+                    self._suppressed_ghost_ids.discard(tid_g)
+                    continue
+                hist = self._ghost_history[tid_g]
+                hist.append((0.5 * float(box_g[0] + box_g[2]), 0.5 * float(box_g[1] + box_g[3])))
+                if len(hist) > 60:
+                    del hist[:-60]
+                if len(hist) >= 45:
+                    pts_arr = np.asarray(hist[-45:], dtype=np.float32)
+                    motion_std = float(np.hypot(pts_arr[:, 0].std(), pts_arr[:, 1].std()))
+                    if motion_std < 1.4:
+                        self._suppressed_ghost_ids.add(tid_g)
+                        # Level 1 Self-Learning: persist static reflection/mannequin location
+                        self.self_learner.record_static_fp(
+                            float(pts_arr[-1, 0]) / max(1.0, float(self.target_w)),
+                            float(pts_arr[-1, 1]) / max(1.0, float(self.target_h)),
+                        )
+                    elif motion_std > 3.5:
+                        self._suppressed_ghost_ids.discard(tid_g)
+                # Suppress persistently learned static false positives immediately
+                cx_n = (0.5 * float(box_g[0] + box_g[2])) / max(1.0, float(self.target_w))
+                cy_n = (0.5 * float(box_g[1] + box_g[3])) / max(1.0, float(self.target_h))
+                if tid_g in self._suppressed_ghost_ids or self.self_learner.is_known_static_fp(cx_n, cy_n):
+                    cust_mask[idx_g] = False
+        # Level 3 Self-Learning: automatic roaming waiter/staff behavior detection
+        if not instant_mode and self.cfg.mode == "cafe" and len(track_ids) > 0:
+            table_polys_only = [
+                (z["id"], pts)
+                for z, _pz, pts in self.polygon_zones
+                if normalize_zone_type(z.get("zone_type")) == "table"
+            ]
+            auto_staff = self.self_learner.update_staff_behavior(
+                track_ids, tracked_xyxy, poses_by_tid, table_polys_only
+            )
+            if auto_staff:
+                for idx_s, raw_tid_s in enumerate(track_ids):
+                    if int(raw_tid_s) in auto_staff:
+                        cust_mask[idx_s] = False
+        # Level 2 Self-Learning: KVKK head-blurred hard-example active learning collector
+        if not instant_mode and len(tracked_xyxy) > 0:
+            self.self_learner.maybe_collect_hard_example(
+                frame, frame_idx, tracked_xyxy, None, poses_by_tid, track_ids
+            )
         cust_xyxy = tracked_xyxy[cust_mask] if len(tracked_xyxy) > 0 else tracked_xyxy
         cust_head_xyxy = (
             tracked_head_xyxy[cust_mask] if len(tracked_head_xyxy) > 0 else tracked_head_xyxy
         )
         cust_ids = track_ids[cust_mask] if len(track_ids) > 0 else track_ids
 
-        dq_info = self.dynamic_queue.update(frame_idx, cust_xyxy, cust_head_xyxy, cust_ids)
+        # In cafe mode, never cluster seated table guests into a supermarket queue unless a checkout anchor is set.
+        if self.cfg.mode == "cafe" and self.dynamic_queue.checkout_anchor is None:
+            dq_info = {
+                "enabled": False,
+                "mode": "disabled",
+                "active_queue_count": 0,
+                "chains": [],
+                "queued_ids": set(),
+                "wait_sec_by_id": {},
+                "avg_wait_sec": 0.0,
+                "max_wait_sec": 0.0,
+                "abandoned_count": 0,
+                "alert_active": False,
+                "checkout_anchor_px": None,
+            }
+        else:
+            dq_info = self.dynamic_queue.update(
+                frame_idx,
+                cust_xyxy,
+                cust_head_xyxy,
+                cust_ids,
+                poses_by_tid=poses_by_tid,
+                depths_by_tid=depths_by_tid,
+                instant_mode=instant_mode or (frame_idx == 0),
+            )
 
         zone_counts = self._update_metrics_and_zones(
             frame,
@@ -620,6 +813,16 @@ class FramePipelineSession:
             zone_counts,
             dq_info,
             hud_title,
+            poses_by_tid=poses_by_tid,
+        )
+
+        seated_cnt = sum(
+            1 for raw_tid in cust_ids
+            if poses_by_tid.get(int(raw_tid)) is not None and poses_by_tid[int(raw_tid)].posture == "seated"
+        )
+        standing_cnt = sum(
+            1 for raw_tid in cust_ids
+            if poses_by_tid.get(int(raw_tid)) is not None and poses_by_tid[int(raw_tid)].posture == "standing"
         )
 
         curr_customers = len(cust_xyxy)
@@ -670,10 +873,46 @@ class FramePipelineSession:
             footpoints_norm=fp_norm,
             head_boxes_norm=hb_norm,
             table_statuses=dict(zone_info.get("table_statuses") or {}),
+            seated_count=seated_cnt,
+            standing_count=standing_cnt,
         )
 
+    def _compute_sahi_roi(self) -> tuple[float, float, float, float] | None:
+        """Compute targeted Regional SAHI crop for dense queue or back-row tables."""
+        if not self.sahi_enabled:
+            return None
+        if self.cfg.mode == "market":
+            anchor = self.dynamic_queue.checkout_anchor if self.dynamic_queue is not None else None
+            if anchor is not None:
+                ax, ay = float(anchor[0]), float(anchor[1])
+                return (
+                    max(0.0, ax - 0.22),
+                    max(0.0, ay - 0.42),
+                    min(1.0, ax + 0.36),
+                    min(1.0, ay + 0.24),
+                )
+            return (0.0, 0.0, 0.62, 0.65)
+        # Cafe mode: zoom into the upper/mid seating cluster where distant seated people are smallest.
+        table_pts = [
+            pt
+            for z in self.zones_cfg
+            if normalize_zone_type(z.get("zone_type")) == "table"
+            for pt in (z.get("polygon") or [])
+            if isinstance(pt, (list, tuple)) and len(pt) == 2
+        ]
+        if table_pts:
+            xs = [float(p[0]) for p in table_pts]
+            ys = [float(p[1]) for p in table_pts]
+            return (
+                max(0.0, min(xs) - 0.08),
+                max(0.0, min(ys) - 0.08),
+                min(1.0, max(xs) + 0.08),
+                min(1.0, min(max(ys) + 0.05, min(ys) + 0.62)),
+            )
+        return None
+
     def _detect_and_track(
-        self, frame: np.ndarray
+        self, frame: np.ndarray, *, instant_mode: bool = False
     ) -> tuple[np.ndarray, np.ndarray, np.ndarray, int]:
         empty = (
             np.zeros((0, 4), dtype=np.float32),
@@ -681,16 +920,21 @@ class FramePipelineSession:
             np.zeros((0,), dtype=int),
             0,
         )
-        xyxy_all, conf_all, cls_all = self.detector.detect(
-            frame, threshold=min(0.25, self.conf_threshold)
+        sahi_roi = self._compute_sahi_roi()
+        xyxy_all, conf_all, cls_all = self.detector.detect_with_regional_sahi(
+            frame,
+            threshold=min(0.22, self.conf_threshold),
+            roi_norm=sahi_roi,
         )
         if len(xyxy_all) == 0:
-            self.tracker.update(sv.Detections.empty())
+            if not instant_mode:
+                self.tracker.update(sv.Detections.empty())
             return empty
 
         person_idx = np.where(cls_all == PERSON_CLASS_ID)[0]
         if len(person_idx) == 0:
-            self.tracker.update(sv.Detections.empty())
+            if not instant_mode:
+                self.tracker.update(sv.Detections.empty())
             return empty
 
         comp_idx = np.where(np.isin(cls_all, self._competitor_list))[0]
@@ -711,55 +955,63 @@ class FramePipelineSession:
             rej_geo,
         )
         if len(verified_idx) == 0:
-            self.tracker.update(sv.Detections.empty())
+            if not instant_mode:
+                self.tracker.update(sv.Detections.empty())
             return empty_rej
 
         det_bodies = np.asarray(xyxy_all[verified_idx], dtype=np.float32)
         det_confs = conf_all[verified_idx]
         det_cls = cls_all[verified_idx]
 
+        # Single-frame / instant photo mode bypasses multi-frame tracker warmup completely.
+        if instant_mode:
+            det_heads = _body_to_head_boxes(det_bodies)
+            inst_ids = np.arange(1, len(det_bodies) + 1, dtype=int)
+            return det_bodies, det_heads, inst_ids, rej_geo
+
         if self.tracking_anchor == "head":
             det_track_boxes = _body_to_track_boxes(det_bodies)
             sv_in = sv.Detections(xyxy=det_track_boxes, confidence=det_confs, class_id=det_cls)
             tracked = self.tracker.update(sv_in)
-            if tracked.tracker_id is None or len(tracked) == 0:
-                return empty_rej
-            valid_mask = tracked.tracker_id >= 0
-            if not np.any(valid_mask):
-                return empty_rej
-            tracked_upper = np.asarray(tracked.xyxy[valid_mask], dtype=np.float32)
-            tracked_bodies = _match_tracked_heads_to_bodies(
-                tracked_upper,
-                det_track_boxes,
-                det_bodies,
-                frame_shape=(self.target_h, self.target_w),
-                width_ratio=0.68,
-                height_ratio=0.48,
-            )
-            tracked_heads = _body_to_head_boxes(tracked_bodies)
-            return (
-                tracked_bodies,
-                tracked_heads,
-                np.asarray(tracked.tracker_id[valid_mask], dtype=int),
-                rej_geo,
-            )
+            if tracked.tracker_id is not None and len(tracked) > 0:
+                valid_mask = tracked.tracker_id >= 0
+                if np.any(valid_mask):
+                    tracked_upper = np.asarray(tracked.xyxy[valid_mask], dtype=np.float32)
+                    tracked_bodies = _match_tracked_heads_to_bodies(
+                        tracked_upper,
+                        det_track_boxes,
+                        det_bodies,
+                        frame_shape=(self.target_h, self.target_w),
+                        width_ratio=0.68,
+                        height_ratio=0.48,
+                    )
+                    tracked_heads = _body_to_head_boxes(tracked_bodies)
+                    return (
+                        tracked_bodies,
+                        tracked_heads,
+                        np.asarray(tracked.tracker_id[valid_mask], dtype=int),
+                        rej_geo,
+                    )
+            # Zero-lag Frame-0 fallback: never drop verified detections while ByteTrack initializes IDs.
+            det_heads = _body_to_head_boxes(det_bodies)
+            return det_bodies, det_heads, np.arange(900001, 900001 + len(det_bodies), dtype=int), rej_geo
 
         sv_in = sv.Detections(xyxy=det_bodies, confidence=det_confs, class_id=det_cls)
         tracked = self.tracker.update(sv_in)
-        if tracked.tracker_id is None or len(tracked) == 0:
-            return empty_rej
-        valid_mask = tracked.tracker_id >= 0
-        if not np.any(valid_mask):
-            return empty_rej
+        if tracked.tracker_id is not None and len(tracked) > 0:
+            valid_mask = tracked.tracker_id >= 0
+            if np.any(valid_mask):
+                tracked_bodies = np.asarray(tracked.xyxy[valid_mask], dtype=np.float32)
+                tracked_heads = _body_to_head_boxes(tracked_bodies)
+                return (
+                    tracked_bodies,
+                    tracked_heads,
+                    np.asarray(tracked.tracker_id[valid_mask], dtype=int),
+                    rej_geo,
+                )
 
-        tracked_bodies = np.asarray(tracked.xyxy[valid_mask], dtype=np.float32)
-        tracked_heads = _body_to_head_boxes(tracked_bodies)
-        return (
-            tracked_bodies,
-            tracked_heads,
-            np.asarray(tracked.tracker_id[valid_mask], dtype=int),
-            rej_geo,
-        )
+        det_heads = _body_to_head_boxes(det_bodies)
+        return det_bodies, det_heads, np.arange(900001, 900001 + len(det_bodies), dtype=int), rej_geo
 
     def _update_metrics_and_zones(
         self,
@@ -855,6 +1107,8 @@ class FramePipelineSession:
         zone_counts: dict[str, int],
         dq_info: dict[str, Any],
         hud_title: str | None,
+        *,
+        poses_by_tid: dict[int, PoseObservation] | None = None,
     ) -> np.ndarray:
         assert (
             self.zone_tracker is not None
@@ -882,6 +1136,7 @@ class FramePipelineSession:
             zone_info,
             dq_info,
             clean_mode=clean_mode,
+            poses_by_tid=poses_by_tid,
         )
         if self.cfg.draw_hud_overlay:
             self.dynamic_queue.draw_hud(annotated, dq_info, clean_mode=clean_mode)
@@ -1099,6 +1354,7 @@ class FramePipelineSession:
         dq_info: dict[str, Any],
         *,
         clean_mode: bool = True,
+        poses_by_tid: dict[int, PoseObservation] | None = None,
     ) -> None:
         assert self.zone_tracker is not None
         excluded_ids: set[int] = zone_info.get("excluded_ids", set())
@@ -1110,16 +1366,32 @@ class FramePipelineSession:
             x1, y1, x2, y2 = (int(v) for v in box)
             hx = round(0.5 * float(head_box[0] + head_box[2]))
             hy = round(0.5 * float(head_box[1] + head_box[3]))
+            pose = poses_by_tid.get(tid) if poses_by_tid else None
 
             if clean_mode:
                 if tid in excluded_ids:
-                    cv2.circle(annotated, (hx, hy), 5, (248, 250, 252), 1, cv2.LINE_AA)
-                    cv2.circle(annotated, (hx, hy), 4, (148, 163, 184), -1, cv2.LINE_AA)
+                    cv2.rectangle(annotated, (x1, y1), (x2, y2), (168, 85, 247), 1, cv2.LINE_AA)
+                    cv2.circle(annotated, (hx, hy), 4, (168, 85, 247), -1, cv2.LINE_AA)
                     continue
-                if tid in queued_ids:
-                    continue
-                disp = self.zone_tracker.get_display_label(tid)
-                dot_bgr = (148, 163, 184) if disp == "Takip..." else (129, 185, 16)
+                in_q = tid in queued_ids
+                is_seated = bool(
+                    self.cfg.mode == "cafe"
+                    and pose is not None
+                    and pose.posture == "seated"
+                )
+                if in_q:
+                    box_bgr = (22, 115, 249)  # Orange for queue
+                    tag = "Kuyruk"
+                elif is_seated:
+                    box_bgr = (16, 185, 129)  # Emerald for seated cafe customer
+                    tag = "Oturan"
+                else:
+                    box_bgr = (56, 189, 248)  # Sky for active customer
+                    tag = "Musteri"
+                # Sleek live detection box + optional COCO-17 skeleton overlay
+                cv2.rectangle(annotated, (x1, y1), (x2, y2), box_bgr, 1, cv2.LINE_AA)
+                if pose is not None:
+                    draw_pose_skeleton(annotated, pose, color_bgr=box_bgr)
                 bw = max(12, x2 - x1)
                 foot_x = round(0.5 * (x1 + x2))
                 cv2.ellipse(
@@ -1129,12 +1401,16 @@ class FramePipelineSession:
                     0,
                     0,
                     360,
-                    dot_bgr,
+                    box_bgr,
                     1,
                     cv2.LINE_AA,
                 )
-                cv2.circle(annotated, (hx, hy), 6, (248, 250, 252), 1, cv2.LINE_AA)
-                cv2.circle(annotated, (hx, hy), 5, dot_bgr, -1, cv2.LINE_AA)
+                # Compact posture/role tag above head
+                (tw, th), _ = cv2.getTextSize(tag, cv2.FONT_HERSHEY_SIMPLEX, 0.34, 1)
+                tx = max(4, min(self.target_w - tw - 8, x1))
+                ty = max(42, y1 - 4)
+                cv2.rectangle(annotated, (tx - 2, ty - th - 3), (tx + tw + 4, ty + 2), (15, 23, 42), -1)
+                cv2.putText(annotated, tag, (tx + 1, ty - 1), cv2.FONT_HERSHEY_SIMPLEX, 0.34, box_bgr, 1, cv2.LINE_AA)
                 continue
 
             if tid in excluded_ids:

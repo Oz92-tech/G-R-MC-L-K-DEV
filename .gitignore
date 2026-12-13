@@ -19,6 +19,11 @@ data/raw/*
 !data/raw/.gitkeep
 data/processed/*
 !data/processed/.gitkeep
+data/self_learning/
+data/self_learning_coco/
+data/custom_weights/
+target/
+nul
 *.mp4
 *.avi
 *.mov

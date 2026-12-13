@@ -11,7 +11,7 @@ from typing import Any
 import cv2
 import numpy as np
 
-CONFIRM_MIN_FRAMES = 3
+CONFIRM_MIN_FRAMES = 1
 STAFF_TABLE_PROXIMITY_PX = 25.0
 CUSTOMER_SERVICE_PROXIMITY_PX = 35.0
 QUEUE_UNSEEN_ABANDON_SEC = 2.0
@@ -70,14 +70,23 @@ def _match_customers_to_tables(
     table_zone_ids: Sequence[str],
     zone_polygons: dict[str, np.ndarray],
     browse_max_speed_norm: float,
+    prev_table_by_track: dict[int, str] | None = None,
+    poses_by_tid: dict[int, Any] | None = None,
+    depths_by_tid: dict[int, float] | None = None,
+    table_depths: dict[str, float] | None = None,
 ) -> dict[str, list[int]]:
-    """Assign each slow/seated customer to at most one best-matching table via multi-anchor + overlap."""
+    """Assign each slow/seated customer exclusively to one best-matching table.
+
+    Fuses 17-keypoint Pose hip anchor, signed interior polygon distance, Depth Anything V2
+    3D depth consistency (`|Z_person - Z_table|`), standing-walker rejection, and temporal
+    table-lock hysteresis to eliminate cross-table spillover and passerby false positives.
+    """
     assigned: dict[str, list[int]] = {tz_id: [] for tz_id in table_zone_ids}
     if not active_customers or not table_zone_ids:
         return assigned
 
-    max_seat_speed = max(0.14, browse_max_speed_norm * 1.8)
-    poly_meta: list[tuple[str, np.ndarray, np.ndarray, bool, float, float, float, float, float, float]] = []
+    max_seat_speed = max(0.12, browse_max_speed_norm * 1.4)
+    poly_meta: list[tuple[str, np.ndarray, np.ndarray, bool, float, float, float, float, float, float, float]] = []
     for tz_id in table_zone_ids:
         poly = zone_polygons.get(tz_id)
         if poly is None or len(poly) < 3:
@@ -86,46 +95,103 @@ def _match_customers_to_tables(
         px1, py1, px2, py2 = float(rx), float(ry), float(rx + rw), float(ry + rh)
         poly_f32 = poly.reshape((-1, 2)).astype(np.float32)
         is_convex = bool(cv2.isContourConvex(poly))
+        poly_scale = max(12.0, min(float(rw), float(rh)))
         poly_meta.append(
-            (tz_id, poly, poly_f32, is_convex, px1, py1, px2, py2, px1 + 0.5 * rw, py1 + 0.5 * rh)
+            (tz_id, poly, poly_f32, is_convex, px1, py1, px2, py2, px1 + 0.5 * rw, py1 + 0.5 * rh, poly_scale)
         )
 
     for tid, box, ema_speed in active_customers:
-        if ema_speed is not None and ema_speed > max_seat_speed:
+        pose = poses_by_tid.get(tid) if poses_by_tid else None
+        posture = getattr(pose, "posture", None) if pose is not None else None
+        is_pose_seated = posture == "seated"
+        # Reject walking/standing passersby crossing a table polygon in perspective
+        if posture == "standing" and ema_speed is not None and ema_speed > 0.055:
             continue
+        if not is_pose_seated and ema_speed is not None and ema_speed > max_seat_speed:
+            continue
+        p_depth = depths_by_tid.get(tid) if depths_by_tid else None
         x1, y1, x2, y2 = (float(box[0]), float(box[1]), float(box[2]), float(box[3]))
         bw = max(1.0, x2 - x1)
         bh = max(1.0, y2 - y1)
         person_area = bw * bh
         cx = 0.5 * (x1 + x2)
-        torso = (cx, y1 + 0.50 * bh)
-        waist = (cx, y1 + 0.72 * bh)
-        foot = (cx, y2)
-        box_poly = np.array([[x1, y1], [x2, y1], [x2, y2], [x1, y2]], dtype=np.float32)
+        pose_torso = getattr(pose, "torso_pt", None) if pose is not None else None
+        pose_hands = getattr(pose, "hands_pt", None) if pose is not None else None
+        torso = (float(pose_torso[0]), float(pose_torso[1])) if pose_torso is not None else (cx, y1 + 0.40 * bh)
+        # Upper-body/elbow-wrist table interaction anchor prevents oblique leg/hip overhang into foreground table!
+        if pose_hands is not None:
+            interact_pt = (0.55 * float(pose_hands[0]) + 0.45 * torso[0], 0.55 * float(pose_hands[1]) + 0.45 * torso[1])
+        else:
+            interact_pt = torso
+        pose_hip = getattr(pose, "hip_pt", None) if pose is not None else None
+        seat_core = (float(pose_hip[0]), float(pose_hip[1])) if pose_hip is not None else (cx, y1 + 0.56 * bh)
+        pose_foot = getattr(pose, "foot_pt", None) if pose is not None else None
+        foot = (float(pose_foot[0]), float(pose_foot[1])) if pose_foot is not None else (cx, y2 - 0.04 * bh)
+        # Restrict box overlap check to upper 68% of seated person so dangling legs don't inflate foreground table IoU
+        eff_y2 = (y1 + 0.68 * bh) if is_pose_seated else y2
+        eff_area = max(1.0, bw * max(1.0, eff_y2 - y1))
+        box_poly = np.array([[x1, y1], [x2, y1], [x2, eff_y2], [x1, eff_y2]], dtype=np.float32)
+        prev_tz = prev_table_by_track.get(tid) if prev_table_by_track else None
 
         best_tz: str | None = None
         best_score = -1e18
-        for tz_id, poly, poly_f32, is_convex, px1, py1, px2, py2, pcx, pcy in poly_meta:
-            anchors_inside = sum(
-                1 for pt in (torso, waist, foot) if cv2.pointPolygonTest(poly, pt, False) >= 0
-            )
+        for tz_id, poly, poly_f32, is_convex, px1, py1, px2, py2, pcx, pcy, poly_scale in poly_meta:
+            t_depth = table_depths.get(tz_id) if table_depths else None
+            depth_pen = 0.0
+            if p_depth is not None and t_depth is not None:
+                depth_diff = abs(p_depth - t_depth)
+                # Strict 3D depth plane gating separates stacked front/back tables cleanly
+                if depth_diff > 0.16:
+                    continue
+                depth_pen = 1.65 * depth_diff
+
+            inter_dist = float(cv2.pointPolygonTest(poly, interact_pt, True))
+            inter_inside = inter_dist >= 0.0
+            torso_inside = cv2.pointPolygonTest(poly, torso, False) >= 0
+            core_dist = float(cv2.pointPolygonTest(poly, seat_core, True))
+            core_inside = core_dist >= 0.0
+            foot_inside = (not is_pose_seated) and (cv2.pointPolygonTest(poly, foot, False) >= 0)
+
             ix1 = max(x1, px1)
             iy1 = max(y1, py1)
             ix2 = min(x2, px2)
-            iy2 = min(y2, py2)
+            iy2 = min(eff_y2, py2)
             aabb_inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
             if aabb_inter > 0.0:
                 if is_convex:
                     inter_area, _ = cv2.intersectConvexConvex(box_poly, poly_f32)
-                    overlap_ratio = float(inter_area) / person_area
+                    overlap_ratio = float(inter_area) / eff_area
                 else:
-                    overlap_ratio = aabb_inter / person_area
+                    overlap_ratio = aabb_inter / eff_area
             else:
                 overlap_ratio = 0.0
 
-            if anchors_inside >= 1 or overlap_ratio >= 0.18:
-                center_dist = math.hypot(cx - pcx, torso[1] - pcy)
-                score = anchors_inside * 0.4 + overlap_ratio - 0.0005 * center_dist
+            eligible = (
+                inter_inside
+                or torso_inside
+                or (core_inside and overlap_ratio >= 0.24)
+                or (foot_inside and overlap_ratio >= 0.30)
+                or (overlap_ratio >= 0.42 and inter_dist >= -0.15 * poly_scale)
+            )
+            if eligible:
+                primary_dist = inter_dist if is_pose_seated else core_dist
+                norm_depth = max(-0.5, min(1.0, primary_dist / poly_scale))
+                if is_pose_seated:
+                    # Seated guests belong to the table at their hands/torso, NOT their dangling feet/knees
+                    anchor_score = (1.15 if inter_inside else 0.0) + (0.45 if torso_inside else 0.0) + (0.25 if core_inside else 0.0)
+                else:
+                    anchor_score = (0.85 if core_inside else 0.0) + (0.45 if inter_inside else 0.0) + (0.20 if foot_inside else 0.0)
+                ref_y = interact_pt[1] if is_pose_seated else seat_core[1]
+                center_dist_norm = math.hypot(interact_pt[0] - pcx, ref_y - pcy) / max(24.0, poly_scale)
+                lock_bonus = 0.30 if prev_tz == tz_id else 0.0
+                score = (
+                    anchor_score
+                    + 0.85 * norm_depth
+                    + 0.55 * overlap_ratio
+                    - 0.24 * center_dist_norm
+                    - depth_pen
+                    + lock_bonus
+                )
                 if score > best_score:
                     best_score = score
                     best_tz = tz_id
@@ -240,6 +306,7 @@ class CafeModeTracker:
         self._table_states: dict[str, _TableState] = {}
         self._table_heat_masks: dict[str, np.ndarray] = {}
         self._heat_grid = np.zeros((HEAT_GRID_H, HEAT_GRID_W), dtype=np.float32)
+        self._track_table_lock: dict[int, str] = {}
         self._market_states: dict[str, _MarketZoneState] = {}
         self.alerts: list[dict[str, Any]] = []
         self._last_frame_idx = 0
@@ -333,9 +400,28 @@ class CafeModeTracker:
     def _update_occupancy_heatmap(
         self,
         active_customers: Sequence[tuple[int, np.ndarray, float | None]],
+        table_customer_ids: dict[str, list[int]] | None = None,
     ) -> dict[str, float]:
         if not self.table_zone_ids:
             return {}
+        tau_up = max(0.15, self.occupy_debounce_sec / 0.65)
+        tau_down = max(0.15, self.vacate_debounce_sec / 1.60)
+        alpha_up = 1.0 - math.exp(-self.sec_per_step / tau_up)
+        alpha_down = 1.0 - math.exp(-self.sec_per_step / tau_down)
+
+        # Isolated per-table exponential heat: eliminates cross-table heat bleed between adjacent tables.
+        if table_customer_ids is not None:
+            scores: dict[str, float] = {}
+            for tz_id in self.table_zone_ids:
+                prev_heat = self._table_states[tz_id].heat_score if tz_id in self._table_states else 0.0
+                target = 1.0 if len(table_customer_ids.get(tz_id, ())) > 0 else 0.0
+                if target > prev_heat:
+                    next_heat = prev_heat + alpha_up * (target - prev_heat)
+                else:
+                    next_heat = prev_heat - alpha_down * (prev_heat - target)
+                scores[tz_id] = float(max(0.0, min(1.0, next_heat)))
+            return scores
+
         step_presence = np.zeros((HEAT_GRID_H, HEAT_GRID_W), dtype=np.float32)
         fast_limit = max(0.14, self.browse_max_speed_norm * 1.8)
         sx = float(HEAT_GRID_W) / float(self.frame_w)
@@ -357,11 +443,6 @@ class CafeModeTracker:
             step_presence = cv2.GaussianBlur(step_presence, (5, 5), 0)
             np.clip(step_presence * 1.35, 0.0, 1.0, out=step_presence)
 
-        tau_up = max(0.15, self.occupy_debounce_sec / 0.65)
-        tau_down = max(0.15, self.vacate_debounce_sec / 1.60)
-        alpha_up = 1.0 - math.exp(-self.sec_per_step / tau_up)
-        alpha_down = 1.0 - math.exp(-self.sec_per_step / tau_down)
-
         warming = step_presence > self._heat_grid
         self._heat_grid = np.where(
             warming,
@@ -369,7 +450,7 @@ class CafeModeTracker:
             self._heat_grid - alpha_down * (self._heat_grid - step_presence),
         ).astype(np.float32)
 
-        scores: dict[str, float] = {}
+        scores = {}
         for tz_id in self.table_zone_ids:
             mask = self._table_heat_masks.get(tz_id)
             if mask is None or not np.any(mask):
@@ -440,6 +521,11 @@ class CafeModeTracker:
         frame_idx: int,
         person_xyxy: np.ndarray,
         tracker_ids: np.ndarray,
+        *,
+        poses_by_tid: dict[int, Any] | None = None,
+        depths_by_tid: dict[int, float] | None = None,
+        table_depths: dict[str, float] | None = None,
+        instant_mode: bool = False,
     ) -> dict[str, Any]:
         """Update exclusion flags, 3-state table lifecycle, queue metrics, and customer labels for one frame."""
         self._last_frame_idx = frame_idx
@@ -487,7 +573,13 @@ class CafeModeTracker:
 
         self._step_market_zones(active_customers, track_speeds, t_sec)
         table_statuses, table_timers, table_needs_service, table_customer_ids = self._step_tables(
-            active_customer_boxes, excluded_points, t_sec
+            active_customer_boxes,
+            excluded_points,
+            t_sec,
+            poses_by_tid=poses_by_tid,
+            depths_by_tid=depths_by_tid,
+            table_depths=table_depths,
+            instant_mode=instant_mode,
         )
 
         needs_cleaning_cnt = sum(1 for st in table_statuses.values() if st == "needs_cleaning")
@@ -616,6 +708,11 @@ class CafeModeTracker:
         active_customers: Sequence[tuple[int, np.ndarray, float | None]],
         excluded_points: list[tuple[float, float]],
         t_sec: float,
+        *,
+        poses_by_tid: dict[int, Any] | None = None,
+        depths_by_tid: dict[int, float] | None = None,
+        table_depths: dict[str, float] | None = None,
+        instant_mode: bool = False,
     ) -> tuple[dict[str, str], dict[str, str], dict[str, bool], dict[str, list[int]]]:
         statuses: dict[str, str] = {}
         timers: dict[str, str] = {}
@@ -625,8 +722,15 @@ class CafeModeTracker:
             self.table_zone_ids,
             self.zone_polygons,
             self.browse_max_speed_norm,
+            prev_table_by_track=self._track_table_lock,
+            poses_by_tid=poses_by_tid,
+            depths_by_tid=depths_by_tid,
+            table_depths=table_depths,
         )
-        heat_scores = self._update_occupancy_heatmap(active_customers)
+        for tz_id, cids in table_customer_ids.items():
+            for cid in cids:
+                self._track_table_lock[cid] = tz_id
+        heat_scores = self._update_occupancy_heatmap(active_customers, table_customer_ids=table_customer_ids)
 
         for tz_id in self.table_zone_ids:
             poly = self.zone_polygons[tz_id]
@@ -637,6 +741,10 @@ class CafeModeTracker:
             state.current_customers = c_count
             state.peak_customers = max(state.peak_customers, c_count)
             state.heat_score = heat_scores.get(tz_id, 0.0)
+            has_pose_seated = bool(
+                poses_by_tid
+                and any(getattr(poses_by_tid.get(cid), "posture", None) == "seated" for cid in here)
+            )
             for cid in here:
                 state.customer_frames[cid] += 1
                 self._track_zone_frames[cid][tz_id] += 1
@@ -647,7 +755,16 @@ class CafeModeTracker:
                 cv2.pointPolygonTest(poly, (sx, sy), True) >= -STAFF_TABLE_PROXIMITY_PX
                 for sx, sy in excluded_points
             )
-            self._advance_table_state(state, t_name, staff_near, t_sec)
+            # 2-stage smart occupancy: Frame-0/single-image occupies immediately; continuous video
+            # requires >=2 consecutive seated frames (or full debounce) so passersby never trip empty tables.
+            fast_seated_confirm = has_pose_seated and state.occ_streak >= 1
+            self._advance_table_state(
+                state,
+                t_name,
+                staff_near,
+                t_sec,
+                instant_occupy=(instant_mode or fast_seated_confirm) and c_count > 0,
+            )
 
             statuses[tz_id] = state.status
             timers[tz_id] = (
@@ -665,11 +782,17 @@ class CafeModeTracker:
         table_name: str,
         staff_near: bool,
         t_sec: float,
+        *,
+        instant_occupy: bool = False,
     ) -> None:
         heat_occupied = state.heat_score >= HEAT_OCCUPY_THRESH
         if state.current_customers > 0 or heat_occupied:
             self._handle_table_with_customers(
-                state, table_name, staff_near, t_sec, force_occupy=heat_occupied
+                state,
+                table_name,
+                staff_near,
+                t_sec,
+                force_occupy=(heat_occupied or instant_occupy),
             )
             return
         self._handle_table_without_customers(state, table_name, staff_near, t_sec)

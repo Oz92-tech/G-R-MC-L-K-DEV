@@ -20,6 +20,7 @@ class _AnchorTrail:
 @dataclass(slots=True)
 class _TrackAnchorState:
     upper: _AnchorTrail
+    head: _AnchorTrail
     foot: _AnchorTrail
     seen_frames: int
     last_cross_sec: float
@@ -73,7 +74,7 @@ class DoorLineCounter:
         door_line_cfg: dict[str, Any] | None,
         frame_w: int,
         frame_h: int,
-        cooldown_sec: float = 2.5,
+        cooldown_sec: float = 1.4,
         min_confirm_frames: int = 2,
     ) -> None:
         self.frame_w = max(1, frame_w)
@@ -117,8 +118,10 @@ class DoorLineCounter:
         self.end_px = (float(end[0]) * self.frame_w, float(end[1]) * self.frame_h)
         dx = self.end_px[0] - self.start_px[0]
         dy = self.end_px[1] - self.start_px[1]
-        self._ext_start_px = (self.start_px[0] - 0.12 * dx, self.start_px[1] - 0.12 * dy)
-        self._ext_end_px = (self.end_px[0] + 0.12 * dx, self.end_px[1] + 0.12 * dy)
+        # Extend effective segment by 20% at both ends so doorframe/edge crossings are not clipped.
+        self._ext_start_px = (self.start_px[0] - 0.20 * dx, self.start_px[1] - 0.20 * dy)
+        self._ext_end_px = (self.end_px[0] + 0.20 * dx, self.end_px[1] + 0.20 * dy)
+        self._line_len_px = max(1.0, math.hypot(dx, dy))
         self._states.clear()
 
     def reset(self) -> None:
@@ -154,7 +157,8 @@ class DoorLineCounter:
         if not self.enabled or len(person_xyxy) == 0:
             return self.summary()
 
-        eps = 1e-3
+        # Deadband of 2.5 px perpendicular to the door line prevents single-pixel jitter double-counts.
+        eps = 2.5 * getattr(self, "_line_len_px", 1.0)
         for box, raw_tid in zip(person_xyxy, tracker_ids):
             tid = int(raw_tid)
             if tid in excluded_ids:
@@ -163,8 +167,10 @@ class DoorLineCounter:
 
             cx = float((box[0] + box[2]) * 0.5)
             bh = max(1.0, float(box[3]) - float(box[1]))
+            head_pt = (cx, float(box[1]) + 0.18 * bh)
             upper_pt = (cx, float(box[1]) + 0.45 * bh)
-            foot_pt = (cx, float(box[3]))
+            foot_pt = (cx, float(box[3]) - 0.04 * bh)
+            head_side = _signed_left_side(self.start_px, self.end_px, head_pt)
             upper_side = _signed_left_side(self.start_px, self.end_px, upper_pt)
             foot_side = _signed_left_side(self.start_px, self.end_px, foot_pt)
             state = self._states.get(tid)
@@ -175,6 +181,11 @@ class DoorLineCounter:
                         last_pt=upper_pt,
                         last_nonzero_pt=upper_pt,
                         last_nonzero_side=upper_side if abs(upper_side) > eps else 0.0,
+                    ),
+                    head=_AnchorTrail(
+                        last_pt=head_pt,
+                        last_nonzero_pt=head_pt,
+                        last_nonzero_side=head_side if abs(head_side) > eps else 0.0,
                     ),
                     foot=_AnchorTrail(
                         last_pt=foot_pt,
@@ -193,16 +204,20 @@ class DoorLineCounter:
 
             crossed_side: float | None = None
             crossed_prev: float = 0.0
-            if can_cross and self._anchor_crossed(state.upper, upper_pt, upper_side, eps):
-                crossed_prev = state.upper.last_nonzero_side
-                crossed_side = upper_side
-            elif (
-                can_cross
-                and (state.last_cross_side == 0.0 or (state.last_cross_side * foot_side) < 0.0)
-                and self._anchor_crossed(state.foot, foot_pt, foot_side, eps)
+            # Check torso (upper), head (occlusion-robust for children/doorframes), then foot.
+            for trail, pt, side in (
+                (state.upper, upper_pt, upper_side),
+                (state.head, head_pt, head_side),
+                (state.foot, foot_pt, foot_side),
             ):
-                crossed_prev = state.foot.last_nonzero_side
-                crossed_side = foot_side
+                if (
+                    can_cross
+                    and (state.last_cross_side == 0.0 or (state.last_cross_side * side) < 0.0)
+                    and self._anchor_crossed(trail, pt, side, eps)
+                ):
+                    crossed_prev = trail.last_nonzero_side
+                    crossed_side = side
+                    break
 
             if crossed_side is not None:
                 entered_left = crossed_prev < 0.0 < crossed_side
@@ -215,23 +230,25 @@ class DoorLineCounter:
                     self.exits += 1
                 state.last_cross_sec = t_sec
                 state.last_cross_side = 1.0 if crossed_side > 0.0 else -1.0
-                state.upper.last_nonzero_side = (
-                    upper_side if abs(upper_side) > eps else crossed_side
-                )
-                state.upper.last_nonzero_pt = upper_pt
-                state.foot.last_nonzero_side = (
-                    foot_side if abs(foot_side) > eps else crossed_side
-                )
-                state.foot.last_nonzero_pt = foot_pt
+                for trail, pt, side in (
+                    (state.upper, upper_pt, upper_side),
+                    (state.head, head_pt, head_side),
+                    (state.foot, foot_pt, foot_side),
+                ):
+                    trail.last_nonzero_side = side if abs(side) > eps else crossed_side
+                    trail.last_nonzero_pt = pt
             elif not in_cooldown:
-                if abs(upper_side) > eps:
-                    state.upper.last_nonzero_side = upper_side
-                    state.upper.last_nonzero_pt = upper_pt
-                if abs(foot_side) > eps:
-                    state.foot.last_nonzero_side = foot_side
-                    state.foot.last_nonzero_pt = foot_pt
+                for trail, pt, side in (
+                    (state.upper, upper_pt, upper_side),
+                    (state.head, head_pt, head_side),
+                    (state.foot, foot_pt, foot_side),
+                ):
+                    if abs(side) > eps:
+                        trail.last_nonzero_side = side
+                        trail.last_nonzero_pt = pt
 
             state.upper.last_pt = upper_pt
+            state.head.last_pt = head_pt
             state.foot.last_pt = foot_pt
 
         return self.summary()

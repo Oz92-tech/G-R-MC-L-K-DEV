@@ -119,3 +119,99 @@ class RFDetrDetector:
             np.asarray(detections.confidence, dtype=np.float32),
             _map_raw_class_ids(detections.class_id),
         )
+
+    def detect_with_regional_sahi(
+        self,
+        frame_bgr: np.ndarray,
+        threshold: float = 0.25,
+        roi_norm: tuple[float, float, float, float] | None = None,
+        nms_iou: float = 0.45,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Full-frame RF-DETR + Regional SAHI zoomed pass on dense queue/table ROI.
+
+        Recovers small, distant, or partially occluded short shoppers/children without
+        full-grid tiling overhead (SAHI, Akyon et al. ICIP 2022).
+        """
+        xyxy, conf, cls = self.detect(frame_bgr, threshold=threshold)
+        if roi_norm is None:
+            return xyxy, conf, cls
+
+        h, w = frame_bgr.shape[:2]
+        x1 = max(0, min(w - 32, int(round(roi_norm[0] * w))))
+        y1 = max(0, min(h - 32, int(round(roi_norm[1] * h))))
+        x2 = max(x1 + 32, min(w, int(round(roi_norm[2] * w))))
+        y2 = max(y1 + 32, min(h, int(round(roi_norm[3] * h))))
+        if (x2 - x1) < 64 or (y2 - y1) < 64 or ((x2 - x1) >= w - 8 and (y2 - y1) >= h - 8):
+            return xyxy, conf, cls
+
+        crop = frame_bgr[y1:y2, x1:x2]
+        c_xyxy, c_conf, c_cls = self.detect(crop, threshold=max(0.18, threshold - 0.03))
+        if len(c_xyxy) == 0:
+            return xyxy, conf, cls
+
+        c_xyxy = c_xyxy.copy()
+        c_xyxy[:, [0, 2]] += float(x1)
+        c_xyxy[:, [1, 3]] += float(y1)
+        # Keep only person detections (class 0) from regional zoom so furniture/bags are never duplicated.
+        p_mask = c_cls == 0
+        if not np.any(p_mask):
+            return xyxy, conf, cls
+
+        c_xyxy, c_conf, c_cls = c_xyxy[p_mask], c_conf[p_mask], c_cls[p_mask]
+        if len(xyxy) == 0:
+            return c_xyxy, c_conf, c_cls
+
+        all_xyxy = np.vstack([xyxy, c_xyxy])
+        all_conf = np.concatenate([conf, c_conf])
+        all_cls = np.concatenate([cls, c_cls])
+
+        # Class-aware Weighted Boxes Fusion (WBF, Solovyev et al., arXiv:1910.13302):
+        # Blends overlapping full-frame + Regional SAHI boxes by confidence weight instead of
+        # greedy suppression, reducing frame-to-frame box jitter at ROI boundaries.
+        order = np.argsort(-all_conf)
+        clusters_boxes: list[list[np.ndarray]] = []
+        clusters_confs: list[list[float]] = []
+        clusters_cls: list[int] = []
+        clusters_rep: list[np.ndarray] = []
+
+        for idx in order:
+            box_i = all_xyxy[idx]
+            conf_i = float(all_conf[idx])
+            cls_i = int(all_cls[idx])
+            area_i = max(1e-6, float(box_i[2] - box_i[0]) * float(box_i[3] - box_i[1]))
+
+            best_c = -1
+            best_iou = 0.0
+            for c_idx, rep in enumerate(clusters_rep):
+                if clusters_cls[c_idx] != cls_i:
+                    continue
+                ix1 = max(float(box_i[0]), float(rep[0]))
+                iy1 = max(float(box_i[1]), float(rep[1]))
+                ix2 = min(float(box_i[2]), float(rep[2]))
+                iy2 = min(float(box_i[3]), float(rep[3]))
+                inter = max(0.0, ix2 - ix1) * max(0.0, iy2 - iy1)
+                if inter <= 0.0:
+                    continue
+                area_r = max(1e-6, float(rep[2] - rep[0]) * float(rep[3] - rep[1]))
+                iou = inter / max(1e-6, area_i + area_r - inter)
+                contain_i = inter / area_i
+                if (iou >= nms_iou or contain_i >= 0.80) and iou >= best_iou:
+                    best_iou = iou
+                    best_c = c_idx
+
+            if best_c >= 0:
+                clusters_boxes[best_c].append(box_i)
+                clusters_confs[best_c].append(conf_i)
+                w_arr = np.asarray(clusters_confs[best_c], dtype=np.float32)[:, None]
+                b_arr = np.asarray(clusters_boxes[best_c], dtype=np.float32)
+                clusters_rep[best_c] = (b_arr * w_arr).sum(axis=0) / max(1e-6, float(w_arr.sum()))
+            else:
+                clusters_boxes.append([box_i])
+                clusters_confs.append([conf_i])
+                clusters_cls.append(cls_i)
+                clusters_rep.append(box_i.copy())
+
+        fused_xyxy = np.asarray(clusters_rep, dtype=np.float32)
+        fused_conf = np.asarray([max(cs) for cs in clusters_confs], dtype=np.float32)
+        fused_cls = np.asarray(clusters_cls, dtype=np.int32)
+        return fused_xyxy, fused_conf, fused_cls

@@ -25,6 +25,7 @@ if str(V3_ROOT) not in sys.path:
 from cv_engine.auto_zones import discover_camera_zones
 from cv_engine.cafe_mode import normalize_zone_type
 from cv_engine.detector import RFDetrDetector
+from cv_engine.human_filter import get_default_rfdetr_variant
 from cv_engine.pipeline_core import (
     DEFAULT_CAFE_ZONES,
     DEFAULT_ZONES,
@@ -117,6 +118,7 @@ def _adapt_payload_to_snapshot(
     pos_source: str,
     pos_revenue_try: float | None,
     active_pos_hours: int,
+    sensor_hub: Any = None,
 ) -> dict[str, Any]:
     kpis = v1_payload.get("kpis") or {}
     vmeta = v1_payload.get("video_meta") or {}
@@ -272,17 +274,32 @@ def _adapt_payload_to_snapshot(
         "avg_dwell_sec": round(float(kpis.get("avg_dwell_sec", 0.0)), 2),
         "hottest_region": str(kpis.get("hottest_zone", "-")),
         "pos_source": pos_source,
-        "door_counter": {
-            "enabled": bool(dc.get("enabled", False)),
-            "name": str(dc.get("name", "Ana Giris Kapisi")),
-            "camera_entries": entries,
-            "camera_exits": exits,
-            "sensor_tof_entries": 0,
-            "sensor_tof_exits": 0,
-            "fused_entries": entries,
-            "fused_exits": exits,
-            "net_inside": entries - exits,
-        },
+        "door_counter": (
+            lambda _f: {
+                "enabled": bool(dc.get("enabled", False)),
+                "name": str(dc.get("name", "Ana Giris Kapisi")),
+                "camera_entries": entries,
+                "camera_exits": exits,
+                "sensor_tof_entries": int(_f["sensor_tof_entries"]),
+                "sensor_tof_exits": int(_f["sensor_tof_exits"]),
+                "fused_entries": int(_f["fused_entries"]),
+                "fused_exits": int(_f["fused_exits"]),
+                "fusion_mode": str(_f["fusion_mode"]),
+                "sensor_health": str(_f["sensor_health"]),
+                "net_inside": max(0, int(_f["fused_entries"]) - int(_f["fused_exits"])),
+            }
+        )(
+            sensor_hub.fuse_door_counts(entries, exits)
+            if sensor_hub is not None and hasattr(sensor_hub, "fuse_door_counts")
+            else {
+                "sensor_tof_entries": 0,
+                "sensor_tof_exits": 0,
+                "fused_entries": entries,
+                "fused_exits": exits,
+                "fusion_mode": "camera_only",
+                "sensor_health": "none",
+            }
+        ),
         "regions": regions,
         "timeline": extra_timeline,
         "cafe": cafe_summary,
@@ -320,13 +337,14 @@ def run_video_analysis_v3(
     regions = list((layout or {}).get("regions") or [])
     door_line = (layout or {}).get("door_line")
 
+    model_variant = str(settings.get("model_variant") or get_default_rfdetr_variant())
     # Auto-discover zones + door line using v1's proven auto_zones.py when camera has no regions yet
     if not regions:
         try:
             disc = discover_camera_zones(
                 video_path,
                 mode=profile,
-                rfdetr_variant="nano",
+                rfdetr_variant=model_variant,
                 max_samples=12,
             )
             if disc.get("zones"):
@@ -362,24 +380,40 @@ def run_video_analysis_v3(
     if not math.isfinite(src_fps) or src_fps <= 0.1:
         src_fps = 25.0
     total_src_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    video_duration_sec = (float(total_src_frames) / src_fps) if total_src_frames > 0 else 0.0
 
-    # Exact v1 smooth continuous pipeline: frame_stride=2 (~12-15 FPS) so ByteTrack,
-    # OpenCV KVKK GaussianBlur, Supervision Heatmap, and Clean HUD render silky-smoothly!
+    # V3.6 Long-Video Engine: ZERO 320-frame truncation! Covers 100% of 1-hour+ videos with true timestamps.
+    scan_mode = str(settings.get("video_scan_mode") or "full").strip().lower()
     req_fps = float(settings.get("analysis_fps") or 0.0)
+    is_long_video = video_duration_sec > 120.0
+
     if req_fps > 0.0:
-        stride = max(1, int(round(src_fps / max(0.5, min(30.0, req_fps)))))
+        target_fps = max(0.25, min(30.0, req_fps))
+        stride = max(1, int(round(src_fps / target_fps)))
+    elif is_long_video:
+        # Mode-selectable full-duration sampling for 1-hour+ recordings (never cuts at 42s!)
+        mode_fps = {"fast": 0.5, "full": 1.0, "balanced": 1.5}.get(scan_mode, 1.0)
+        stride = max(1, int(round(src_fps / mode_fps)))
     else:
         stride = 2
-    eff_fps = max(5.0, src_fps / float(stride))
-    max_frames_cap = max(80, min(600, int(settings.get("long_video_samples") or 320)))
-    if max_frames_cap == 160:
-        max_frames_cap = 320  # Match v1's default 320 smooth consecutive frames
+
+    eff_fps = max(0.25, src_fps / float(stride))
     target_samples = (
-        min(max_frames_cap, max(1, (total_src_frames + stride - 1) // stride))
+        max(1, (total_src_frames + stride - 1) // stride)
         if total_src_frames > 0
-        else max_frames_cap
+        else 3600
     )
-    out_video_fps = eff_fps
+    # For long videos (>600 sampled frames), write a crisp ~450-frame timelapse MP4 (~20 MB)
+    # while running full CV analytics on 100% of sampled frames across the entire duration!
+    write_every = max(1, target_samples // 450) if target_samples > 600 else 1
+    out_video_fps = 10.0 if write_every > 1 else max(4.0, eff_fps)
+
+    # Inject per-camera persistent Self-Learning memory from SQLite
+    run_settings = dict(settings)
+    if hasattr(db, "get_camera_memory"):
+        cam_mem = db.get_camera_memory(db_path, camera_id)
+        if cam_mem:
+            run_settings["_camera_memory"] = cam_mem
 
     raw_out_mp4 = processed_dir / f"tmp_{camera_id}.mp4"
     final_mp4 = processed_dir / f"annotated_{camera_id}.mp4"
@@ -394,19 +428,22 @@ def run_video_analysis_v3(
             mode=profile,
             door_line=door_line,
             eff_fps=eff_fps,
-            model_name="nano",
+            model_name=model_variant,
             conf_threshold=float(settings.get("conf_threshold", 0.35)),
             kvkk_blur=True,
             draw_sv_heatmap=True,   # Exact v1 Supervision smooth heatmap baked into video!
             draw_hud_overlay=True,  # Exact v1 Clean HUD (zones, tables, queue, door, banner)!
-            settings=settings,
+            settings=run_settings,
         )
     )
 
     writer: cv2.VideoWriter | None = None
     first_snap_saved = False
     timeline_pts: list[dict[str, Any]] = []
-    step_interval = max(1, round(eff_fps))
+    # Short videos: 2 Hz smooth sync; Long videos (>5 min): 1-minute bucketed timeline (never loses early hours!)
+    use_minute_buckets = video_duration_sec > 300.0
+    minute_buckets: dict[int, list[dict[str, Any]]] = {}
+    step_interval = max(1, round(eff_fps * 0.5)) if not use_minute_buckets else max(1, round(eff_fps * 5.0))
     t0 = time.perf_counter()
     cancelled = False
 
@@ -417,29 +454,38 @@ def run_video_analysis_v3(
             if cancel_event is not None and cancel_event.is_set():
                 cancelled = True
                 break
-            ok, frame = cap.read()
-            if not ok or frame is None:
-                break
             cur_src = src_idx
             src_idx += 1
             if cur_src % stride != 0:
+                # Fast grab() skips non-sampled frames ~10x faster than full H.264 decode!
+                if not cap.grab():
+                    break
                 continue
-            t_sec = done / eff_fps
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                break
+            # True wall-clock timestamp from source video (1-hour video reads 60:00, never 42s!)
+            t_sec = round(float(cur_src) / src_fps, 1)
             record_tl = (done % step_interval == 0) or (done == 0)
-            step = session.process_frame(frame, done, record_timeline=record_tl)
+            step = session.process_frame(frame, done, record_timeline=record_tl, timeline_label=_fmt_hms(t_sec))
             if not first_snap_saved:
                 cv2.imwrite(str(snapshot_jpg), step.annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 85])
                 first_snap_saved = True
-            if writer is None:
-                writer = cv2.VideoWriter(
-                    str(raw_out_mp4),
-                    cv2.VideoWriter_fourcc(*"mp4v"),
-                    out_video_fps,
-                    (session.target_w, session.target_h),
-                )
-            writer.write(step.annotated_frame)
+            if (done % write_every == 0) or (done == 0):
+                if writer is None:
+                    writer = cv2.VideoWriter(
+                        str(raw_out_mp4),
+                        cv2.VideoWriter_fourcc(*"mp4v"),
+                        out_video_fps,
+                        (session.target_w, session.target_h),
+                    )
+                writer.write(step.annotated_frame)
             if record_tl:
-                timeline_pts.append(_extract_timeline_point(session, step, t_sec))
+                pt = _extract_timeline_point(session, step, t_sec)
+                if use_minute_buckets:
+                    minute_buckets.setdefault(int(t_sec // 60), []).append(pt)
+                else:
+                    timeline_pts.append(pt)
             done += 1
             if progress_cb:
                 progress_cb(done, target_samples, time.perf_counter() - t0)
@@ -447,6 +493,17 @@ def run_video_analysis_v3(
         cap.release()
         if writer is not None:
             writer.release()
+
+    if use_minute_buckets and minute_buckets:
+        for m_idx in sorted(minute_buckets.keys()):
+            pts_m = minute_buckets[m_idx]
+            peak_pt = max(pts_m, key=lambda x: (x.get("total_people", 0), x.get("queue_len", 0)))
+            avg_p = round(sum(x.get("total_people", 0) for x in pts_m) / len(pts_m), 1)
+            bucket_pt = dict(peak_pt)
+            bucket_pt["sec"] = float(m_idx * 60)
+            bucket_pt["time_label"] = _fmt_hms(float(m_idx * 60))
+            bucket_pt["avg_people_min"] = avg_p
+            timeline_pts.append(bucket_pt)
 
     if cancelled:
         for p in (raw_out_mp4, final_mp4, heatmap_png, snapshot_jpg):
@@ -496,8 +553,47 @@ def run_video_analysis_v3(
         pos_source=pos_sum["source"],
         pos_revenue_try=pos_rev,
         active_pos_hours=pos_sum["active_hours"],
+        sensor_hub=sensor_hub,
     )
     db.save_snapshot(db_path, snap)
+
+    # Persist Self-Learning memory, multi-run analysis history, and alerts history in SQLite
+    dq_peak = int(((snap.get("market") or {}).get("dynamic_queue") or {}).get("peak_queue_length", 0))
+    learned_mem = session.self_learner.finalize_run(
+        peak_occupancy=int(snap.get("peak_occupancy", 0)),
+        peak_queue=dq_peak,
+    )
+    snap["video_duration_sec"] = round(video_duration_sec, 1)
+    snap["video_scan_mode"] = scan_mode
+    snap["self_learning"] = learned_mem
+    if session.self_learner.session_alerts:
+        snap.setdefault("alerts", []).extend(session.self_learner.session_alerts)
+    db.save_snapshot(db_path, snap)
+    if hasattr(db, "save_camera_memory"):
+        db.save_camera_memory(db_path, camera_id, learned_mem)
+    if hasattr(db, "insert_analysis_history"):
+        dc_s = snap.get("door_counter") or {}
+        db.insert_analysis_history(
+            db_path,
+            {
+                "camera_id": camera_id,
+                "camera_name": camera_name,
+                "profile": profile,
+                "video_duration_sec": round(video_duration_sec, 1),
+                "scan_mode": scan_mode,
+                "processed_frames": int(snap.get("processed_frames", 0)),
+                "unique_visitors": int(snap.get("unique_visitors", 0)),
+                "peak_occupancy": int(snap.get("peak_occupancy", 0)),
+                "avg_dwell_sec": float(snap.get("avg_dwell_sec", 0.0)),
+                "peak_queue": dq_peak,
+                "door_entries": int(dc_s.get("fused_entries", 0)),
+                "door_exits": int(dc_s.get("fused_exits", 0)),
+            },
+        )
+    if hasattr(db, "insert_alerts_history"):
+        all_alerts = list(snap.get("alerts") or []) + list(session.alerts or [])
+        db.insert_alerts_history(db_path, camera_id, all_alerts)
+
     return snap
 
 
@@ -519,7 +615,10 @@ def _extract_timeline_point(session: FramePipelineSession, step: Any, t_sec: flo
 
     dq_len = int(getattr(step, "dynamic_queue_count", 0))
     door_entries = int(getattr(step, "door_entries", 0))
+    door_exits = int(getattr(step, "door_exits", 0))
     total_people = int(getattr(step, "current_people", len(footpoints)))
+    seated_count = int(getattr(step, "seated_count", 0))
+    standing_count = int(getattr(step, "standing_count", 0))
 
     return {
         "sec": round(t_sec, 2),
@@ -528,12 +627,143 @@ def _extract_timeline_point(session: FramePipelineSession, step: Any, t_sec: flo
         "queue_len": dq_len,
         "tables_occupied": tables_occ,
         "door_entries": door_entries,
+        "door_exits": door_exits,
+        "seated_count": seated_count,
+        "standing_count": standing_count,
         "region_counts": region_counts,
         "table_states": table_states,
         "footpoints": footpoints,
         "head_boxes": head_boxes,
         "queue_chains": chains,
     }
+
+
+def run_single_image_analysis_v3(
+    *,
+    db_path: Path,
+    processed_dir: Path,
+    image_bgr: np.ndarray,
+    camera_id: str,
+    camera_name: str,
+    profile: str,
+    source_name: str = "instant_frame.jpg",
+    sensor_hub: Any = None,
+) -> dict[str, Any]:
+    """Zero-lag single-frame / instant photo analysis (RF-DETR + Regional SAHI + COCO-17 Pose + Homography)."""
+    processed_dir.mkdir(parents=True, exist_ok=True)
+    layout = db.get_layout(db_path, camera_id)
+    settings = dict((layout or {}).get("settings") or db.default_settings())
+    regions = list((layout or {}).get("regions") or [])
+    door_line = (layout or {}).get("door_line")
+
+    if not regions:
+        regions = _v1_zones_to_v2_regions(
+            DEFAULT_CAFE_ZONES if profile == "cafe" else DEFAULT_ZONES
+        )
+        db.save_layout(
+            db_path,
+            {
+                "camera_id": camera_id,
+                "camera_name": camera_name,
+                "profile": profile,
+                "regions": regions,
+                "door_line": door_line,
+                "settings": settings,
+            },
+        )
+
+    v1_zones = _v2_regions_to_v1_zones(regions)
+    model_variant = str(settings.get("model_variant") or get_default_rfdetr_variant())
+    t0 = time.perf_counter()
+
+    session = FramePipelineSession(
+        PipelineConfig(
+            camera_id=camera_id,
+            camera_name=camera_name,
+            zones_cfg=v1_zones,
+            mode=profile,
+            door_line=door_line,
+            eff_fps=4.0,
+            model_name=model_variant,
+            conf_threshold=float(settings.get("conf_threshold", 0.28)),
+            kvkk_blur=True,
+            draw_sv_heatmap=True,
+            draw_hud_overlay=True,
+            settings=settings,
+        )
+    )
+    step = session.process_frame(image_bgr, 0, record_timeline=True, instant_mode=True)
+    elapsed = max(0.01, time.perf_counter() - t0)
+    if sensor_hub is not None:
+        sensor_hub.update_observed_fps(1.0 / elapsed)
+
+    snapshot_jpg = processed_dir / f"snapshot_{camera_id}.jpg"
+    heatmap_png = processed_dir / f"heatmap_{camera_id}.png"
+    cv2.imwrite(str(snapshot_jpg), step.annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 88])
+
+    v1_payload = session.build_payload(
+        source_video=source_name,
+        annotated_video="",
+        heatmap_path=heatmap_png,
+        source_frames=1,
+    )
+    tl_pt = _extract_timeline_point(session, step, 0.0)
+    pos_txs = db.query_pos_transactions(db_path, camera_id)
+    pos_sum = summarize_pos(pos_txs, int(v1_payload["kpis"]["unique_visitors"]), False)
+    pos_rev = pos_sum["total_revenue_try"] if pos_sum["source"] == "csv" else None
+
+    snap = _adapt_payload_to_snapshot(
+        v1_payload,
+        profile=profile,
+        source_type="snapshot",
+        has_source_video=False,
+        video_url=None,
+        snapshot_url=f"/media/{snapshot_jpg.name}",
+        extra_timeline=[tl_pt],
+        pos_source=pos_sum["source"],
+        pos_revenue_try=pos_rev,
+        active_pos_hours=pos_sum["active_hours"],
+    )
+    db.save_snapshot(db_path, snap)
+
+    # Persist Self-Learning memory, multi-run analysis history, and alerts history in SQLite
+    dq_peak = int(((snap.get("market") or {}).get("dynamic_queue") or {}).get("peak_queue_length", 0))
+    learned_mem = session.self_learner.finalize_run(
+        peak_occupancy=int(snap.get("peak_occupancy", 0)),
+        peak_queue=dq_peak,
+    )
+    snap["video_duration_sec"] = round(video_duration_sec, 1)
+    snap["video_scan_mode"] = scan_mode
+    snap["self_learning"] = learned_mem
+    if session.self_learner.session_alerts:
+        snap.setdefault("alerts", []).extend(session.self_learner.session_alerts)
+    db.save_snapshot(db_path, snap)
+    if hasattr(db, "save_camera_memory"):
+        db.save_camera_memory(db_path, camera_id, learned_mem)
+    if hasattr(db, "insert_analysis_history"):
+        dc_s = snap.get("door_counter") or {}
+        db.insert_analysis_history(
+            db_path,
+            {
+                "camera_id": camera_id,
+                "camera_name": camera_name,
+                "profile": profile,
+                "video_duration_sec": round(video_duration_sec, 1),
+                "scan_mode": scan_mode,
+                "processed_frames": int(snap.get("processed_frames", 0)),
+                "unique_visitors": int(snap.get("unique_visitors", 0)),
+                "peak_occupancy": int(snap.get("peak_occupancy", 0)),
+                "avg_dwell_sec": float(snap.get("avg_dwell_sec", 0.0)),
+                "peak_queue": dq_peak,
+                "door_entries": int(dc_s.get("fused_entries", 0)),
+                "door_exits": int(dc_s.get("fused_exits", 0)),
+            },
+        )
+    if hasattr(db, "insert_alerts_history"):
+        all_alerts = list(snap.get("alerts") or []) + list(session.alerts or [])
+        db.insert_alerts_history(db_path, camera_id, all_alerts)
+
+    return snap
 
 
 def detect_heads_on_jpeg(detector: RFDetrDetector, jpg_bytes: bytes) -> list[list[float]]:
@@ -739,4 +969,42 @@ def seed_demo_scenario(db_path: Path, processed_dir: Path, profile: str) -> dict
         "updated_at": datetime.now(UTC).isoformat(),
     }
     db.save_snapshot(db_path, snap)
+
+    # Persist Self-Learning memory, multi-run analysis history, and alerts history in SQLite
+    dq_peak = int(((snap.get("market") or {}).get("dynamic_queue") or {}).get("peak_queue_length", 0))
+    learned_mem = session.self_learner.finalize_run(
+        peak_occupancy=int(snap.get("peak_occupancy", 0)),
+        peak_queue=dq_peak,
+    )
+    snap["video_duration_sec"] = round(video_duration_sec, 1)
+    snap["video_scan_mode"] = scan_mode
+    snap["self_learning"] = learned_mem
+    if session.self_learner.session_alerts:
+        snap.setdefault("alerts", []).extend(session.self_learner.session_alerts)
+    db.save_snapshot(db_path, snap)
+    if hasattr(db, "save_camera_memory"):
+        db.save_camera_memory(db_path, camera_id, learned_mem)
+    if hasattr(db, "insert_analysis_history"):
+        dc_s = snap.get("door_counter") or {}
+        db.insert_analysis_history(
+            db_path,
+            {
+                "camera_id": camera_id,
+                "camera_name": camera_name,
+                "profile": profile,
+                "video_duration_sec": round(video_duration_sec, 1),
+                "scan_mode": scan_mode,
+                "processed_frames": int(snap.get("processed_frames", 0)),
+                "unique_visitors": int(snap.get("unique_visitors", 0)),
+                "peak_occupancy": int(snap.get("peak_occupancy", 0)),
+                "avg_dwell_sec": float(snap.get("avg_dwell_sec", 0.0)),
+                "peak_queue": dq_peak,
+                "door_entries": int(dc_s.get("fused_entries", 0)),
+                "door_exits": int(dc_s.get("fused_exits", 0)),
+            },
+        )
+    if hasattr(db, "insert_alerts_history"):
+        all_alerts = list(snap.get("alerts") or []) + list(session.alerts or [])
+        db.insert_alerts_history(db_path, camera_id, all_alerts)
+
     return snap

@@ -55,18 +55,28 @@ export function UploadAnalyzeModal({
   async function handleUpload(e: Event) {
     e.preventDefault();
     if (!file) {
-      setMsg("Lütfen analiz edilecek bir video dosyası (.mp4, .avi, .mov) seçin.");
+      setMsg("Lütfen bir video (.mp4, .avi, .mov) veya anlık görüntü (.jpg, .png, .webp) seçin.");
       return;
     }
+    const isImage =
+      file.type.startsWith("image/") || /\.(jpe?g|png|webp|bmp)$/i.test(file.name);
     setBusy(true);
     setCancelling(false);
     setActiveJob(null);
-    setMsg("Dosya sunucuya aktarılıyor...");
+    setMsg(isImage ? "Anlık kare Pose + SAHI ile analiz ediliyor..." : "Dosya sunucuya aktarılıyor...");
     try {
       const form = new FormData();
       form.append("file", file);
       form.append("camera_name", name);
       form.append("profile", profile);
+      if (isImage) {
+        const snap = await api.analyzeImage(form);
+        setBusy(false);
+        setFile(null);
+        onCompleted(snap.camera_id);
+        onClose();
+        return;
+      }
       form.append("analysis_fps", String(uploadFps));
       const job = await api.startAnalyzeUpload(form);
       setActiveJob(job);
@@ -250,11 +260,11 @@ export function UploadAnalyzeModal({
 
             {/* Clean Catalox-Styled File Dropzone */}
             <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-              <label class="metric-label">Video Dosyası (.mp4, .avi, .mov — 4 GB'a kadar)</label>
+              <label class="metric-label">Video (.mp4, .avi, .mov) veya Anlık Görüntü (.jpg, .png, .webp)</label>
               <input
                 ref={fileInputRef}
                 type="file"
-                accept=".mp4,.avi,.mov,.webm,.mkv"
+                accept=".mp4,.avi,.mov,.webm,.mkv,.jpg,.jpeg,.png,.webp"
                 onChange={(e) => setFile((e.target as HTMLInputElement).files?.[0] || null)}
                 style={{ display: "none" }}
               />

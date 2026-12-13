@@ -36,6 +36,7 @@ if str(V3_ROOT) not in sys.path:
     sys.path.insert(0, str(V3_ROOT))
 
 from cv_engine.detector import RFDetrDetector
+from cv_engine.human_filter import get_default_rfdetr_variant
 from cv_engine.pipeline_core import (
     DEFAULT_CAFE_ZONES,
     DEFAULT_ZONES,
@@ -49,6 +50,7 @@ from backend.pipeline import (
     _extract_timeline_point,
     _v2_regions_to_v1_zones,
     detect_heads_on_jpeg,
+    run_single_image_analysis_v3,
     run_video_analysis_v3,
     seed_demo_scenario,
 )
@@ -90,6 +92,7 @@ _main_loop: asyncio.AbstractEventLoop | None = None
 # Live stream state
 _live_lock = threading.Lock()
 _live_stop = threading.Event()
+_live_session: FramePipelineSession | None = None
 _live_pushed_frame: np.ndarray | None = None
 _live_latest_jpeg: dict[str, bytes] = {}
 _live_status: dict[str, Any] = {
@@ -226,15 +229,39 @@ async def put_layout(camera_id: str, request: Request) -> dict[str, Any]:
     body = await request.json()
     existing = db.get_layout(DB_PATH, camera_id) or {}
     snap = db.get_snapshot(DB_PATH, camera_id) or {}
+    door_line = body.get("door_line")
+    regions = body.get("regions", [])
+    profile = body.get("profile", existing.get("profile", "cafe"))
     layout = {
         "camera_id": camera_id,
         "camera_name": existing.get("camera_name") or snap.get("camera_name") or camera_id,
-        "profile": body.get("profile", existing.get("profile", "cafe")),
-        "regions": body.get("regions", []),
-        "door_line": body.get("door_line"),
+        "profile": profile,
+        "regions": regions,
+        "door_line": door_line,
         "settings": existing.get("settings") or db.default_settings(),
     }
     db.save_layout(DB_PATH, layout)
+
+    # Hot-reload active live stream immediately when layout or door_line changes
+    with _live_lock:
+        live_sess = _live_session
+        live_cam_id = _live_status.get("camera_id")
+    if live_sess is not None and live_cam_id == camera_id:
+        live_sess.reload_zones(
+            _v2_regions_to_v1_zones(regions),
+            door_line=door_line,
+            mode=profile,
+        )
+
+    # Keep stored snapshot metadata synchronized with newly saved door_line state
+    if snap:
+        dc = dict(snap.get("door_counter") or {})
+        dc["enabled"] = bool(door_line and door_line.get("enabled", True))
+        if door_line and door_line.get("name"):
+            dc["name"] = str(door_line["name"])
+        snap["door_counter"] = dc
+        db.save_snapshot(DB_PATH, snap)
+
     return layout
 
 
@@ -261,6 +288,11 @@ async def put_settings(camera_id: str, request: Request) -> dict[str, Any]:
             "settings": merged,
         },
     )
+    with _live_lock:
+        live_sess = _live_session
+        live_cam_id = _live_status.get("camera_id")
+    if live_sess is not None and live_cam_id == camera_id:
+        live_sess.reload_settings(merged)
     return merged
 
 
@@ -580,16 +612,66 @@ async def post_live_push_frame(request: Request) -> dict[str, Any]:
     return {"ok": True}
 
 
+@app.post("/api/v1/analyze-image")
+async def post_analyze_image(
+    file: UploadFile = File(...),
+    camera_name: str = Form("Anlik Kamera"),
+    profile: str = Form("cafe"),
+    camera_id: str = Form(""),
+) -> dict[str, Any]:
+    raw = await file.read()
+    arr = np.frombuffer(raw, dtype=np.uint8)
+    img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    if img is None or img.size == 0:
+        raise HTTPException(status_code=422, detail="Gecersiz goruntu dosyasi (JPG/PNG/WebP bekleniyor).")
+    prof = "market" if profile.strip().lower() == "market" else "cafe"
+    cid = camera_id.strip()
+    if not cid:
+        stem = re.sub(r"[^a-z0-9]+", "_", Path(file.filename or "img").stem.lower()).strip("_")[:20] or "img"
+        cid = f"img_{stem}_{uuid.uuid4().hex[:6]}"
+    snap = await asyncio.to_thread(
+        run_single_image_analysis_v3,
+        db_path=DB_PATH,
+        processed_dir=PROCESSED_DIR,
+        image_bgr=img,
+        camera_id=cid,
+        camera_name=camera_name.strip() or "Anlik Kamera",
+        profile=prof,
+        source_name=file.filename or "instant.jpg",
+        sensor_hub=sensor_hub,
+    )
+    _broadcast_ws("camera_updated", snap)
+    return snap
+
+
 @app.post("/api/v1/live/start")
 async def post_live_start(request: Request) -> dict[str, Any]:
     global _live_pushed_frame
     body = await request.json()
+    existing_cam_id = str(body.get("camera_id") or "").strip()
     source = str(body.get("source") or "browser_capture")
     cam_name = str(body.get("camera_name") or "Canli Kamera")
     profile = "market" if str(body.get("profile", "cafe")).lower() == "market" else "cafe"
     sample_fps = max(1.0, min(12.0, float(body.get("sample_fps", 4.0))))
-    slug = re.sub(r"[^a-z0-9]+", "_", cam_name.lower()).strip("_")[:20] or "live"
-    cam_id = f"live_{slug}"
+
+    if existing_cam_id:
+        cam_id = existing_cam_id
+        existing_layout = db.get_layout(DB_PATH, cam_id)
+        existing_snap = db.get_snapshot(DB_PATH, cam_id)
+        if existing_layout:
+            cam_name = existing_layout.get("camera_name") or cam_name
+            profile = existing_layout.get("profile") or profile
+        elif existing_snap:
+            cam_name = existing_snap.get("camera_name") or cam_name
+            profile = existing_snap.get("profile") or profile
+        if source == "camera_video":
+            raw_p = _find_raw_video(cam_id)
+            if not raw_p:
+                raise HTTPException(status_code=404, detail="Bu kamera icin ham video bulunamadi.")
+            source = raw_p.name
+    else:
+        slug = re.sub(r"[^a-z0-9]+", "_", cam_name.lower()).strip("_")[:20] or "live"
+        cam_id = f"live_{slug}"
 
     _live_stop.set()
     time.sleep(0.15)
@@ -606,32 +688,59 @@ async def post_live_start(request: Request) -> dict[str, Any]:
             }
         )
 
-    zones = DEFAULT_CAFE_ZONES if profile == "cafe" else DEFAULT_ZONES
+    saved_layout = db.get_layout(DB_PATH, cam_id)
+    if saved_layout and saved_layout.get("regions"):
+        zones = _v2_regions_to_v1_zones(saved_layout["regions"])
+    else:
+        zones = DEFAULT_CAFE_ZONES if profile == "cafe" else DEFAULT_ZONES
+    saved_door_line = (saved_layout or {}).get("door_line")
+    saved_settings = (saved_layout or {}).get("settings") or db.default_settings()
+    prev_snap = db.get_snapshot(DB_PATH, cam_id)
+    preserved_video_url = (prev_snap or {}).get("video_url")
+    preserved_has_video = bool((prev_snap or {}).get("has_source_video", False))
 
     def _live_loop() -> None:
-        global _live_pushed_frame
+        global _live_pushed_frame, _live_session
         session = FramePipelineSession(
             PipelineConfig(
                 camera_id=cam_id,
                 camera_name=cam_name,
                 zones_cfg=zones,
                 mode=profile,
+                door_line=saved_door_line,
                 eff_fps=sample_fps,
-                model_name="nano",
-                conf_threshold=0.32,
+                model_name=get_default_rfdetr_variant(),
+                conf_threshold=float(saved_settings.get("conf_threshold", 0.28)),
                 kvkk_blur=True,
-                draw_sv_heatmap=False,
+                draw_sv_heatmap=True,
+                draw_hud_overlay=True,
+                settings=saved_settings,
             )
         )
+        with _live_lock:
+            _live_session = session
         cap = None
+        is_rtsp_stream = str(source).lower().startswith(("rtsp://", "http://", "https://"))
+        src_path_str = str(RAW_DIR / source) if (not is_rtsp_stream and source != "browser_capture" and (RAW_DIR / source).exists()) else str(source)
         if source != "browser_capture":
-            src_path = RAW_DIR / source if (RAW_DIR / source).exists() else source
-            cap = cv2.VideoCapture(str(src_path))
+            cap = cv2.VideoCapture(src_path_str)
+            src_fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
+            if not math.isfinite(src_fps) or src_fps <= 0.1 or src_fps > 120.0:
+                src_fps = 25.0
+            frame_skip = 1 if is_rtsp_stream else max(1, int(round(src_fps / sample_fps)))
+        else:
+            frame_skip = 1
 
         tl: list[dict[str, Any]] = []
         idx = 0
+        reconnect_backoff = 1.0
+        reconnect_attempts = 0
         t_start = time.perf_counter()
         period = 1.0 / sample_fps
+        broadcast_every = 1 if sample_fps <= 5.0 else 2
+        with _live_lock:
+            _live_status["stream_health"] = "connected"
+            _live_status["reconnect_attempts"] = 0
         try:
             while not _live_stop.is_set():
                 t0 = time.perf_counter()
@@ -643,33 +752,60 @@ async def post_live_start(request: Request) -> dict[str, Any]:
                             _live_pushed_frame = None
                 elif cap is not None:
                     ok, f = cap.read()
+                    for _ in range(frame_skip - 1):
+                        if not ok:
+                            break
+                        ok, f = cap.read()
                     if not ok:
+                        if is_rtsp_stream:
+                            # RTSP / IP Camera Auto-Reconnect Watchdog (exponential backoff 1s -> 15s)
+                            reconnect_attempts += 1
+                            with _live_lock:
+                                _live_status["stream_health"] = "reconnecting"
+                                _live_status["reconnect_attempts"] = reconnect_attempts
+                            cap.release()
+                            time.sleep(reconnect_backoff)
+                            reconnect_backoff = min(15.0, reconnect_backoff * 2.0)
+                            cap = cv2.VideoCapture(src_path_str)
+                            continue
                         cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                        session.reset_for_loop()
+                        tl.clear()
                         ok, f = cap.read()
                     if ok:
+                        if is_rtsp_stream and reconnect_attempts > 0:
+                            reconnect_backoff = 1.0
+                            with _live_lock:
+                                _live_status["stream_health"] = "connected"
                         frame = f
                 if frame is None:
-                    time.sleep(0.05)
+                    time.sleep(0.04)
                     continue
 
-                step = session.process_frame(frame, idx, record_timeline=True)
+                step = session.process_frame(
+                    frame,
+                    idx,
+                    record_timeline=True,
+                    instant_mode=(idx == 0),
+                )
                 inf_ms = (time.perf_counter() - t0) * 1000.0
-                ok_jpg, buf = cv2.imencode(".jpg", step.annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 80])
+                ok_jpg, buf = cv2.imencode(".jpg", step.annotated_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 82])
                 if ok_jpg:
                     _live_latest_jpeg[cam_id] = buf.tobytes()
 
                 pt = _extract_timeline_point(session, step, time.perf_counter() - t_start)
                 tl.append(pt)
-                if len(tl) > 180:
-                    tl = tl[-180:]
+                if len(tl) > 240:
+                    tl = tl[-240:]
                 with _live_lock:
                     _live_status["inference_ms"] = round(inf_ms, 1)
                     _live_status["current_occupancy"] = pt["total_people"]
 
-                if idx % 3 == 0:
+                if idx == 0 or (idx % broadcast_every == 0):
                     hm_path = PROCESSED_DIR / f"heatmap_{cam_id}.png"
                     snap_path = PROCESSED_DIR / f"snapshot_{cam_id}.jpg"
-                    cv2.imwrite(str(snap_path), step.annotated_frame)
+                    if idx == 0 or idx % 6 == 0:
+                        cv2.imwrite(str(snap_path), step.annotated_frame)
                     v1_p = session.build_payload(
                         source_video=source,
                         annotated_video="",
@@ -678,16 +814,17 @@ async def post_live_start(request: Request) -> dict[str, Any]:
                     snap = _adapt_payload_to_snapshot(
                         v1_p,
                         profile=profile,
-                        source_type="live",
-                        has_source_video=False,
-                        video_url=None,
+                        source_type="live" if not preserved_has_video else "video",
+                        has_source_video=preserved_has_video,
+                        video_url=preserved_video_url,
                         snapshot_url=f"/media/{snap_path.name}",
                         extra_timeline=list(tl),
                         pos_source="none",
                         pos_revenue_try=None,
                         active_pos_hours=0,
                     )
-                    db.save_snapshot(DB_PATH, snap)
+                    if idx == 0 or idx % 6 == 0:
+                        db.save_snapshot(DB_PATH, snap)
                     _broadcast_ws("camera_updated", snap)
                 idx += 1
                 sleep_left = period - (time.perf_counter() - t0)
@@ -698,6 +835,7 @@ async def post_live_start(request: Request) -> dict[str, Any]:
                 cap.release()
             with _live_lock:
                 _live_status["running"] = False
+                _live_session = None
 
     threading.Thread(target=_live_loop, daemon=True).start()
     return {"running": True, "camera_id": cam_id}
@@ -748,6 +886,43 @@ def get_sensors_status() -> dict[str, Any]:
 async def post_sensors_ingest(request: Request) -> dict[str, Any]:
     pkt = await request.json()
     return sensor_hub.ingest(pkt)
+
+
+@app.post("/api/v1/sensors/simulate")
+async def post_sensors_simulate(request: Request) -> dict[str, Any]:
+    body = await request.json()
+    scenario = str(body.get("scenario") or "normal_fusion")
+    target_id = str(body.get("target_id") or "auto_table_3")
+    try:
+        res = sensor_hub.simulate_scenario(scenario, target_id=target_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {**res, "hub": sensor_hub.snapshot()}
+
+
+@app.get("/api/v1/cameras/{camera_id}/history")
+def get_camera_history(camera_id: str, limit: int = 50) -> dict[str, Any]:
+    return {
+        "camera_id": camera_id,
+        "runs": db.list_analysis_history(DB_PATH, camera_id=camera_id, limit=limit),
+    }
+
+
+@app.get("/api/v1/alerts/history")
+def get_alerts_history(camera_id: str | None = None, limit: int = 100) -> dict[str, Any]:
+    return {
+        "camera_id": camera_id,
+        "alerts": db.list_alerts_history(DB_PATH, camera_id=camera_id, limit=limit),
+    }
+
+
+@app.get("/api/v1/self-learning/status")
+def get_self_learning_status(camera_id: str | None = None) -> dict[str, Any]:
+    from cv_engine.self_learning import summarize_self_learning_datasets
+
+    summary = summarize_self_learning_datasets()
+    cam_mem = db.get_camera_memory(DB_PATH, camera_id) if camera_id else None
+    return {**summary, "camera_memory": cam_mem}
 
 
 @app.post("/api/v1/pos/upload")

@@ -24,7 +24,8 @@ export function SettingsView({ cameraId, onSaved }: SettingsViewProps) {
         setSettings({
           ...s,
           analysis_fps: s.analysis_fps ?? 0,
-          long_video_samples: s.long_video_samples ?? 160,
+          long_video_samples: s.long_video_samples ?? 3600,
+          video_scan_mode: s.video_scan_mode ?? "full",
         })
       )
       .catch((e) => setMsg(e.message));
@@ -119,23 +120,23 @@ export function SettingsView({ cameraId, onSaved }: SettingsViewProps) {
         </div>
 
         <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          <label class="metric-label">Uzun Kayıtlarda (&gt; 5 dk, örn. 1 saatlik kafe) Örnek Kare Sayısı</label>
+          <label class="metric-label">Uzun Kayıtlarda (&gt; 2 dk, örn. 1 saat+) Tarama Modu</label>
           <select
             class="select-ctrl"
-            value={settings.long_video_samples ?? 160}
+            value={settings.video_scan_mode ?? "full"}
             onChange={(e) =>
               setSettings({
                 ...settings,
-                long_video_samples: Number((e.target as HTMLSelectElement).value),
+                video_scan_mode: (e.target as HTMLSelectElement).value as "fast" | "full" | "balanced",
               })
             }
           >
-            <option value={80}>80 Kare (Hızlı ~40 sn)</option>
-            <option value={160}>160 Kare (Dengeli — Önerilen)</option>
-            <option value={240}>240 Kare (Yüksek Zaman Detayı)</option>
+            <option value="fast">Hızlı (0.5 FPS — Her 2 sn'de 1 kare, 1 saat = 1800 kare)</option>
+            <option value="full">Tam Süre (1 FPS — Önerilen, 1 saat = 3600 kare, kesintisiz 00:00→60:00)</option>
+            <option value="balanced">Dengeli Yüksek Detay (1.5 FPS — 1 saat = 5400 kare)</option>
           </select>
           <span style={{ fontSize: "11px", color: "var(--text-muted)", lineHeight: 1.4 }}>
-            Uzun videolarda tüm süre eşit aralıklı karelere bölünür (1 saatte 160 kare = her ~22 saniyede 1 analiz noktası).
+            320 kare kesme sınırı kaldırıldı: 1 saatlik video gerçek zaman damgasıyla baştan sona taranır, zaman çizgisi dakikalık özetlenir.
           </span>
         </div>
 

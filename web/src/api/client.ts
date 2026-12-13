@@ -64,9 +64,13 @@ export interface AnalyticsSettings {
   dynamic_queue_enabled: boolean;
   queue_distance_norm: number;
   checkout_anchor: [number, number] | null;
+  homography_quad?: [number, number][] | null;
+  pose_enabled?: boolean;
+  sahi_enabled?: boolean;
   sensor_fusion_enabled: boolean;
   analysis_fps?: number;
   long_video_samples?: number;
+  video_scan_mode?: "fast" | "full" | "balanced" | string;
 }
 
 export interface StoredLayout {
@@ -153,6 +157,9 @@ export interface TimelinePoint {
   queue_len: number;
   tables_occupied?: number;
   door_entries?: number;
+  door_exits?: number;
+  seated_count?: number;
+  standing_count?: number;
   region_counts?: Record<string, number>;
   table_states?: Record<string, TableStatus>;
   footpoints?: [number, number][];
@@ -339,6 +346,8 @@ export const api = {
     }),
   uploadVideo: (form: FormData) =>
     reqJson<SpatialSnapshot>("/api/v1/analyze", { method: "POST", body: form }),
+  analyzeImage: (form: FormData) =>
+    reqJson<SpatialSnapshot>("/api/v1/analyze-image", { method: "POST", body: form }),
   startAnalyzeUpload: (form: FormData) =>
     reqJson<AnalysisJobStatus>("/api/v1/analyze/start", { method: "POST", body: form }),
   getJob: (jobId: string) =>
@@ -364,6 +373,7 @@ export const api = {
       "/api/v1/live/status"
     ),
   startLive: (payload: {
+    camera_id?: string;
     source: string;
     camera_name: string;
     profile: BusinessProfile;

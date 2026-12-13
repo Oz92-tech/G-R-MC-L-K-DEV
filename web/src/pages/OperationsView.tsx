@@ -19,6 +19,7 @@ interface OperationsViewProps {
   isStreaming: boolean;
   onCleanTable: (tableId: string) => void;
   onReanalyzed?: () => void;
+  onToggleLiveCctv?: () => Promise<void> | void;
 }
 
 export function OperationsView({
@@ -28,6 +29,7 @@ export function OperationsView({
   isStreaming,
   onCleanTable,
   onReanalyzed,
+  onToggleLiveCctv,
 }: OperationsViewProps) {
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState("all");
@@ -42,6 +44,8 @@ export function OperationsView({
   const [fpsBusy, setFpsBusy] = useState(false);
   const [activeJob, setActiveJob] = useState<AnalysisJobStatus | null>(null);
   const [cancellingJob, setCancellingJob] = useState(false);
+  const [liveBusy, setLiveBusy] = useState(false);
+  const [snapBusy, setSnapBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
   const timeline = snapshot.timeline || [];
@@ -195,6 +199,51 @@ export function OperationsView({
   const market = snapshot.market;
   const dq = market?.dynamic_queue;
 
+  // Live-synchronized frame metrics so KPI cards update in real time while video/CCTV plays!
+  const liveOccTables = activePoint?.tables_occupied ?? cafe?.tables_occupied ?? 0;
+  const liveTotalTables = cafe?.tables_total ?? 0;
+  const liveOccPct =
+    liveTotalTables > 0
+      ? (liveOccTables / liveTotalTables) * 100
+      : (cafe?.table_occupancy_pct ?? 0);
+  const liveQueueLen = activePoint?.queue_len ?? dq?.current_queue_length ?? 0;
+  const liveCamEntries = activePoint?.door_entries ?? snapshot.door_counter.camera_entries;
+  const liveCamExits = activePoint?.door_exits ?? snapshot.door_counter.camera_exits;
+  const liveFusedEntries = liveCamEntries + snapshot.door_counter.sensor_tof_entries;
+  const liveNetInside = Math.max(
+    0,
+    liveFusedEntries - (liveCamExits + snapshot.door_counter.sensor_tof_exits)
+  );
+  const liveSeated = activePoint?.seated_count ?? 0;
+  const liveStanding = activePoint?.standing_count ?? 0;
+
+  async function handleInstantCapture() {
+    const vid = videoRef.current;
+    if (!vid || vid.readyState < 2 || snapBusy) return;
+    setSnapBusy(true);
+    try {
+      const c = document.createElement("canvas");
+      c.width = vid.videoWidth || 960;
+      c.height = vid.videoHeight || 540;
+      const ctx = c.getContext("2d");
+      if (!ctx) return;
+      ctx.drawImage(vid, 0, 0, c.width, c.height);
+      const blob = await new Promise<Blob | null>((res) => c.toBlob(res, "image/jpeg", 0.9));
+      if (!blob) return;
+      const form = new FormData();
+      form.append("file", blob, "instant_frame.jpg");
+      form.append("camera_id", snapshot.camera_id);
+      form.append("camera_name", snapshot.camera_name);
+      form.append("profile", snapshot.profile);
+      await api.analyzeImage(form);
+      onReanalyzed?.();
+    } catch {
+      // ignore transient errors
+    } finally {
+      setSnapBusy(false);
+    }
+  }
+
   const peopleSeries = timeline.map((t) => t.total_people);
   const queueSeries = timeline.map((t) => t.queue_len);
   const labels = timeline.slice(-7).map((t) => t.label);
@@ -204,18 +253,18 @@ export function OperationsView({
         {
           icon: "🪑",
           title: "Aktif Masa Doluluğu",
-          value: `${fmt2(cafe?.tables_occupied ?? 0)} / ${fmt2(cafe?.tables_total ?? 0)}`,
-          deltaText: `%${fmt2(cafe?.table_occupancy_pct ?? 0)}`,
-          deltaSubtext: "salon kapasitesi",
+          value: `${fmt2(liveOccTables)} / ${fmt2(liveTotalTables)}`,
+          deltaText: `%${fmt2(liveOccPct)}`,
+          deltaSubtext: liveSeated > 0 ? `Pose: ${liveSeated} oturan` : "salon kapasitesi",
           tone: "emerald" as const,
           series: peopleSeries,
         },
         {
           icon: "🚪",
           title: "Kapı Füzyon Girişi",
-          value: fmt2(snapshot.door_counter.fused_entries),
-          deltaText: `İçeride: ${fmt2(Math.max(0, snapshot.door_counter.net_inside))}`,
-          deltaSubtext: `Kamera ${fmt2(snapshot.door_counter.camera_entries)} · ToF ${fmt2(snapshot.door_counter.sensor_tof_entries)}`,
+          value: fmt2(liveFusedEntries),
+          deltaText: `İçeride: ${fmt2(liveNetInside)}`,
+          deltaSubtext: `Kamera ${fmt2(liveCamEntries)} · Çıkan ${fmt2(liveCamExits)}`,
           tone: "emerald" as const,
           series: peopleSeries.map((v, i) => v + i),
         },
@@ -249,7 +298,7 @@ export function OperationsView({
         {
           icon: "🛒",
           title: "Anlık Kasa Kuyruğu",
-          value: `${fmt2(dq?.current_queue_length ?? 0)} kişi`,
+          value: `${fmt2(liveQueueLen)} kişi`,
           deltaText: `Zirve: ${fmt2(dq?.peak_queue_length ?? 0)}`,
           deltaSubtext: `Ort: ${fmt2(dq?.avg_queue_length ?? 0)} kişi`,
           tone: dq?.bottleneck_alert ? ("coral" as const) : ("emerald" as const),
@@ -267,9 +316,9 @@ export function OperationsView({
         {
           icon: "🚪",
           title: "Mağaza Giriş (Kamera+ToF)",
-          value: fmt2(snapshot.door_counter.fused_entries),
+          value: fmt2(liveFusedEntries),
           deltaText: `${fmt2(snapshot.unique_visitors)} tekil`,
-          deltaSubtext: `İçeride net: ${fmt2(Math.max(0, snapshot.door_counter.net_inside))}`,
+          deltaSubtext: `İçeride net: ${fmt2(liveNetInside)}`,
           tone: "emerald" as const,
           series: peopleSeries,
         },
@@ -319,30 +368,63 @@ export function OperationsView({
                 <span style={{ fontSize: "11.5px", color: "var(--text-muted)" }}>
                   {snapshot.processed_frames} işlenen kare · {fmt2(snapshot.effective_fps)} FPS · KVKK Blur
                 </span>
-                {snapshot.has_source_video && !isStreaming && (
-                  <div style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-                    <select
-                      class="select-ctrl"
-                      style={{ width: "auto", height: "26px", fontSize: "11px", padding: "0 8px" }}
-                      value={fpsChoice}
-                      onChange={(e) => setFpsChoice(Number((e.target as HTMLSelectElement).value))}
-                      title="Bu video için saniyede işlenecek kare sayısı"
-                    >
-                      <option value={0}>FPS: Otomatik</option>
-                      <option value={1}>1 FPS</option>
-                      <option value={2}>2 FPS</option>
-                      <option value={4}>4 FPS</option>
-                      <option value={8}>8 FPS</option>
-                    </select>
-                    <button
-                      type="button"
-                      class="btn btn-sm btn-outline"
-                      style={{ height: "26px", padding: "0 8px", fontSize: "11px" }}
-                      disabled={fpsBusy}
-                      onClick={applyVideoFps}
-                    >
-                      {fpsBusy ? "İşleniyor..." : "↻ Uygula"}
-                    </button>
+                {snapshot.has_source_video && (
+                  <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", flexWrap: "wrap" }}>
+                    {onToggleLiveCctv && (
+                      <button
+                        type="button"
+                        class={`btn btn-sm ${isStreaming ? "btn-danger-soft" : "btn-primary"}`}
+                        style={{ height: "26px", padding: "0 9px", fontSize: "11px" }}
+                        disabled={liveBusy}
+                        onClick={async () => {
+                          setLiveBusy(true);
+                          try {
+                            await onToggleLiveCctv();
+                          } finally {
+                            setLiveBusy(false);
+                          }
+                        }}
+                        title="Videoyu gerçek zamanlı aktif CCTV kamerası gibi kare kare canlı analiz et"
+                      >
+                        {isStreaming ? "⏹ Canlı CCTV Durdur" : "🔴 Canlı CCTV İzle"}
+                      </button>
+                    )}
+                    {!isStreaming && (
+                      <>
+                        <select
+                          class="select-ctrl"
+                          style={{ width: "auto", height: "26px", fontSize: "11px", padding: "0 8px" }}
+                          value={fpsChoice}
+                          onChange={(e) => setFpsChoice(Number((e.target as HTMLSelectElement).value))}
+                          title="Bu video için saniyede işlenecek kare sayısı"
+                        >
+                          <option value={0}>FPS: Otomatik</option>
+                          <option value={1}>1 FPS</option>
+                          <option value={2}>2 FPS</option>
+                          <option value={4}>4 FPS</option>
+                          <option value={8}>8 FPS</option>
+                        </select>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-outline"
+                          style={{ height: "26px", padding: "0 8px", fontSize: "11px" }}
+                          disabled={fpsBusy}
+                          onClick={applyVideoFps}
+                        >
+                          {fpsBusy ? "İşleniyor..." : "↻ Uygula"}
+                        </button>
+                        <button
+                          type="button"
+                          class="btn btn-sm btn-outline"
+                          style={{ height: "26px", padding: "0 8px", fontSize: "11px" }}
+                          disabled={snapBusy}
+                          onClick={handleInstantCapture}
+                          title="Mevcut video karesini anında Pose + SAHI ile analiz et"
+                        >
+                          {snapBusy ? "Analiz..." : "📸 Anlık Kare"}
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
@@ -515,9 +597,9 @@ export function OperationsView({
             {/* Pure Objective Summary Strip (no prescriptive commentary) */}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" }}>
               <div style={{ padding: "8px 10px", borderRadius: "9px", background: "var(--bg-subtle)", border: "1px solid var(--border-subtle)" }}>
-                <div class="metric-label">Zirve Yoğunluk</div>
+                <div class="metric-label">Pose (Oturan/Ayakta)</div>
                 <div class="tabular-nums" style={{ fontWeight: 700, fontSize: "14px", marginTop: "2px" }}>
-                  {fmt2(snapshot.peak_occupancy)} kişi
+                  {liveSeated} / {liveStanding}
                 </div>
               </div>
               <div style={{ padding: "8px 10px", borderRadius: "9px", background: "var(--bg-subtle)", border: "1px solid var(--border-subtle)" }}>
@@ -527,9 +609,9 @@ export function OperationsView({
                 </div>
               </div>
               <div style={{ padding: "8px 10px", borderRadius: "9px", background: "var(--bg-subtle)", border: "1px solid var(--border-subtle)" }}>
-                <div class="metric-label">Ort. Süre</div>
+                <div class="metric-label">Zirve / Ort. Süre</div>
                 <div class="tabular-nums" style={{ fontWeight: 700, fontSize: "14px", marginTop: "2px" }}>
-                  {fmt2(snapshot.avg_dwell_sec)} sn
+                  {fmt2(snapshot.peak_occupancy)} · {fmt2(snapshot.avg_dwell_sec)}s
                 </div>
               </div>
             </div>

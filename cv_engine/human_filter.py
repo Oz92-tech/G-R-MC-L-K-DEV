@@ -29,7 +29,7 @@ def get_best_device() -> str:
 
 
 def get_default_rfdetr_variant() -> str:
-    return "small" if get_best_device().startswith("cuda") else "nano"
+    return "medium" if get_best_device().startswith("cuda") else "nano"
 
 
 def get_default_imgsz() -> int:
@@ -67,7 +67,8 @@ def suppress_non_human_conflicts(
         return np.zeros((0,), dtype=bool), 0
 
     h_img, w_img = frame_shape
-    min_box_area = float(max(1, h_img * w_img)) * 0.0010
+    # Allow smaller/partially occluded children & distant queue shoppers (0.045% of frame area).
+    min_box_area = float(max(1, h_img * w_img)) * 0.00045
     keep = np.ones((n,), dtype=bool)
 
     for i in range(n):
@@ -78,7 +79,7 @@ def suppress_non_human_conflicts(
         if p_conf < min_person_conf or (bw * bh) < min_box_area:
             keep[i] = False
             continue
-        if (bw / bh) > 1.85 and p_conf < 0.80:
+        if (bw / bh) > 2.15 and p_conf < 0.78:
             keep[i] = False
             continue
         if len(competitor_xyxy) > 0:

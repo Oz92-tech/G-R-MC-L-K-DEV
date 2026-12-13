@@ -380,6 +380,23 @@ export function App() {
               isStreaming={liveRunningId === snapshot.camera_id}
               onCleanTable={handleCleanTable}
               onReanalyzed={() => refreshAll(snapshot.camera_id)}
+              onToggleLiveCctv={async () => {
+                if (liveRunningId === snapshot.camera_id) {
+                  stopWebcamCapture();
+                  await api.stopLive().catch(() => {});
+                  setLiveRunningId(null);
+                  await refreshAll(snapshot.camera_id);
+                } else {
+                  const res = await api.startLive({
+                    camera_id: snapshot.camera_id,
+                    source: "camera_video",
+                    camera_name: snapshot.camera_name,
+                    profile: snapshot.profile,
+                    sample_fps: 4,
+                  });
+                  setLiveRunningId(res.camera_id);
+                }
+              }}
             />
           )}
 

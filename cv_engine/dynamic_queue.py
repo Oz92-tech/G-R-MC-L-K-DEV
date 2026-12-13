@@ -58,6 +58,26 @@ def _parse_anchor(raw: Any) -> list[float] | None:
     return [round(x, 6), round(y, 6)]
 
 
+def _parse_homography_quad(raw: Any) -> list[list[float]] | None:
+    if not isinstance(raw, (list, tuple)) or len(raw) != 4:
+        return None
+    pts: list[list[float]] = []
+    for item in raw:
+        p = _parse_anchor(item)
+        if p is None:
+            return None
+        pts.append(p)
+    return pts
+
+
+def _project_point_h(H: np.ndarray, x: float, y: float) -> tuple[float, float] | None:
+    vec = H @ np.array([x, y, 1.0], dtype=np.float64)
+    w = float(vec[2])
+    if abs(w) < 1e-6:
+        return None
+    return (float(vec[0] / w), float(vec[1] / w))
+
+
 @dataclass(slots=True)
 class _TrackQueueState:
     prev_hx: float
@@ -80,15 +100,33 @@ class _QueueCandidate:
     tid: int
     hx: float
     hy: float
+    gx: float
+    gy: float
     hr: int
     bh: float
+    scale_h: float
     slow_sec: float
     queue_wait_sec: float
+    bev_pt: tuple[float, float] | None = None
+    depth: float | None = None
 
 
 def _pair_dist_norm(a: _QueueCandidate, b: _QueueCandidate) -> float:
-    avg_bh = max(24.0, 0.5 * (a.bh + b.bh))
-    return math.hypot(a.hx - b.hx, a.hy - b.hy) / avg_bh
+    """Height-invariant 3D-depth-gated perspective distance between two queue candidates.
+
+    1. Blocks false links across physical shelves/aisles when Depth Anything V2 relative
+       depth differs by > 0.19 (`|Z_a - Z_b| > 0.19`).
+    2. Uses 4-point BEV ground-plane distance when homography is calibrated.
+    3. Otherwise normalizes min(ground-plane, compressed upper-body) by scene depth `scale_h`.
+    """
+    if a.depth is not None and b.depth is not None and abs(a.depth - b.depth) > 0.19:
+        return math.inf
+    if a.bev_pt is not None and b.bev_pt is not None:
+        return math.hypot(a.bev_pt[0] - b.bev_pt[0], a.bev_pt[1] - b.bev_pt[1]) / 0.28
+    ref_h = max(28.0, 0.5 * (a.scale_h + b.scale_h))
+    ground_dist = math.hypot(a.gx - b.gx, a.gy - b.gy)
+    upper_dist = math.hypot(a.hx - b.hx, 0.55 * (a.hy - b.hy))
+    return min(ground_dist, upper_dist) / ref_h
 
 
 def _build_adj_matrix(
@@ -187,8 +225,10 @@ class DynamicQueueTracker:
         self.sec_per_step = max(1e-3, float(sec_per_step))
 
         self.dynamic_queue_enabled: bool = True
-        self.queue_distance_norm: float = 0.90
+        self.queue_distance_norm: float = 0.95
         self.checkout_anchor: list[float] | None = None
+        self.homography_quad: list[list[float]] | None = None
+        self._homography_mat: np.ndarray | None = None
         self.queue_wait_alert_sec: float = 120.0
         self.queue_abandon_min_sec: float = 20.0
         self.browse_min_sec: float = 4.0
@@ -205,6 +245,11 @@ class DynamicQueueTracker:
         self._steps = 0
         self._last_chains_norm: list[list[list[float]]] = []
         self._peak_chains_norm: list[list[list[float]]] = []
+        # Perspective depth-scale bins + standing-person auto-homography samples
+        self._height_bands: list[list[float]] = [[], [], []]
+        self._standing_samples: list[tuple[float, float]] = []
+        self._auto_homography_mat: np.ndarray | None = None
+        self.auto_homography_active: bool = False
 
         if settings:
             self.update_settings(settings)
@@ -229,6 +274,24 @@ class DynamicQueueTracker:
                 parsed = _parse_anchor(raw_anchor)
                 if parsed is not None:
                     self.checkout_anchor = parsed
+        if "homography_quad" in settings:
+            raw_quad = settings["homography_quad"]
+            if raw_quad is None:
+                self.homography_quad = None
+                self._homography_mat = None
+            else:
+                parsed_q = _parse_homography_quad(raw_quad)
+                if parsed_q is not None:
+                    self.homography_quad = parsed_q
+                    src = np.array(
+                        [[p[0] * self.frame_w, p[1] * self.frame_h] for p in parsed_q],
+                        dtype=np.float32,
+                    )
+                    dst = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
+                    try:
+                        self._homography_mat = cv2.getPerspectiveTransform(src, dst)
+                    except cv2.error:
+                        self._homography_mat = None
         self.queue_wait_alert_sec = _positive_finite_float(
             settings.get("queue_wait_alert_sec"), self.queue_wait_alert_sec
         )
@@ -260,6 +323,91 @@ class DynamicQueueTracker:
         self._steps = 0
         self._last_chains_norm: list[list[list[float]]] = []
         self._peak_chains_norm: list[list[list[float]]] = []
+        self._height_bands = [[], [], []]
+
+    def _record_perspective_height(self, gy: float, bh: float) -> None:
+        if bh < 20.0:
+            return
+        y_norm = max(0.0, min(0.999, gy / float(self.frame_h)))
+        band = int(y_norm * 3.0)
+        buf = self._height_bands[band]
+        buf.append(bh)
+        if len(buf) > 120:
+            del buf[:-120]
+
+    def _update_auto_homography(self, gy: float, bh: float, bw: float, posture: str | None) -> None:
+        """Self-calibrate a ground-plane Bird's-Eye View homography from standing adult heights."""
+        if self._homography_mat is not None:
+            return  # Respect explicit manual 4-point homography
+        if posture == "seated" or (posture is None and (bh / max(1.0, bw)) < 1.55):
+            return
+        y_norm = max(0.05, min(0.98, gy / float(self.frame_h)))
+        self._standing_samples.append((y_norm, bh))
+        if len(self._standing_samples) > 160:
+            del self._standing_samples[:-160]
+        if len(self._standing_samples) < 12 or (len(self._standing_samples) % 8 != 0):
+            return
+        arr = np.asarray(self._standing_samples, dtype=np.float32)
+        ys, hs = arr[:, 0], arr[:, 1]
+        if float(ys.max() - ys.min()) < 0.22:
+            return
+        # Fit linear height-vs-y perspective model: H(y) = slope * y + intercept
+        y_mean, h_mean = float(ys.mean()), float(hs.mean())
+        denom = float(((ys - y_mean) ** 2).sum())
+        if denom < 1e-4:
+            return
+        slope = float(((ys - y_mean) * (hs - h_mean)).sum()) / denom
+        if slope <= 15.0:
+            return  # Require physically plausible positive depth slope (closer = taller)
+        intercept = h_mean - slope * y_mean
+        h_top = max(24.0, intercept + slope * 0.20)
+        h_bot = max(h_top * 1.15, intercept + slope * 0.90)
+        shrink = max(0.35, min(0.88, h_top / h_bot))
+        # Build symmetric perspective trapezoid matching the learned foreshortening ratio
+        cx = 0.5 * float(self.frame_w)
+        half_bot = 0.44 * float(self.frame_w)
+        half_top = half_bot * shrink
+        src = np.array(
+            [
+                [cx - half_top, 0.20 * self.frame_h],
+                [cx + half_top, 0.20 * self.frame_h],
+                [cx + half_bot, 0.90 * self.frame_h],
+                [cx - half_bot, 0.90 * self.frame_h],
+            ],
+            dtype=np.float32,
+        )
+        dst = np.array([[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]], dtype=np.float32)
+        self._auto_homography_mat = cv2.getPerspectiveTransform(src, dst)
+        self.auto_homography_active = True
+
+    def _expected_height_at_y(self, gy: float, own_bh: float) -> float:
+        """Estimate expected standing adult pixel height H_exp(y) at image row `gy`."""
+        y_norm = max(0.0, min(1.0, gy / float(self.frame_h)))
+        # Physically grounded CCTV prior: closer people near bottom appear taller than far people near top.
+        prior_h = float(self.frame_h) * (0.14 + 0.24 * y_norm)
+
+        anchors: list[tuple[float, float]] = []
+        band_centers = (1.0 / 6.0, 0.5, 5.0 / 6.0)
+        for yc, buf in zip(band_centers, self._height_bands):
+            if len(buf) >= 4:
+                # 75th percentile tracks unoccluded adult reference height in that depth band.
+                anchors.append((yc, float(np.percentile(buf, 75))))
+
+        if len(anchors) >= 2:
+            y0, h0 = anchors[0]
+            y1, h1 = anchors[-1]
+            slope = max(0.0, (h1 - h0) / max(0.15, y1 - y0))
+            est = h0 + slope * (y_norm - y0)
+        elif len(anchors) == 1:
+            yc, hc = anchors[0]
+            est = hc * ((0.14 + 0.24 * y_norm) / (0.14 + 0.24 * yc))
+        else:
+            est = prior_h
+
+        est = max(28.0, min(float(self.frame_h) * 0.72, est))
+        # Clamp individual scale_h so short/occluded shoppers get lifted to depth-consistent scale
+        # while taller-than-average foreground adults are never under-scaled.
+        return max(own_bh, 0.85 * est)
 
     @property
     def active_mode(self) -> str:
@@ -268,7 +416,7 @@ class DynamicQueueTracker:
         return "anchor_chain" if self.checkout_anchor is not None else "auto_dbscan"
 
     def _effective_min_dwell_sec(self) -> float:
-        return max(self.sec_per_step, min(self.browse_min_sec, 3.0))
+        return max(self.sec_per_step, min(self.browse_min_sec, 0.8))
 
     def _effective_max_speed_bh(self) -> float:
         return min(_MAX_QUEUE_INST_SPEED_BH, max(0.30, self.browse_max_speed_norm * 4.5))
@@ -287,6 +435,10 @@ class DynamicQueueTracker:
         cust_xyxy: np.ndarray,
         cust_head_xyxy: np.ndarray,
         cust_ids: np.ndarray,
+        *,
+        poses_by_tid: dict[int, Any] | None = None,
+        depths_by_tid: dict[int, float] | None = None,
+        instant_mode: bool = False,
     ) -> dict[str, Any]:
         """Advance dynamic queue clustering, wait timers, abandonment, and alerts for one step."""
         mode = self.active_mode
@@ -307,7 +459,15 @@ class DynamicQueueTracker:
             }
 
         self._steps += 1
-        candidates = self._update_candidates(frame_idx, cust_xyxy, cust_head_xyxy, cust_ids)
+        candidates = self._update_candidates(
+            frame_idx,
+            cust_xyxy,
+            cust_head_xyxy,
+            cust_ids,
+            poses_by_tid=poses_by_tid,
+            depths_by_tid=depths_by_tid,
+            instant_mode=instant_mode,
+        )
         raw_chains = (
             self._cluster_anchor_chain(candidates, anchor_px)
             if anchor_px is not None
@@ -416,8 +576,12 @@ class DynamicQueueTracker:
         cust_xyxy: np.ndarray,
         cust_head_xyxy: np.ndarray,
         cust_ids: np.ndarray,
+        *,
+        poses_by_tid: dict[int, Any] | None = None,
+        depths_by_tid: dict[int, float] | None = None,
+        instant_mode: bool = False,
     ) -> list[_QueueCandidate]:
-        min_dwell = self._effective_min_dwell_sec()
+        min_dwell = 0.0 if instant_mode else self._effective_min_dwell_sec()
         max_speed_bh = self._effective_max_speed_bh()
         candidates: list[_QueueCandidate] = []
 
@@ -426,21 +590,74 @@ class DynamicQueueTracker:
             bh = max(24.0, float(body_box[3] - body_box[1]))
             hx = 0.5 * float(head_box[0] + head_box[2])
             hy = 0.5 * float(head_box[1] + head_box[3])
+            pose = poses_by_tid.get(tid) if poses_by_tid else None
+            pose_foot = getattr(pose, "foot_pt", None) if pose is not None else None
+            if pose_foot is not None:
+                gx, gy = float(pose_foot[0]), float(pose_foot[1])
+            else:
+                gx = 0.5 * float(body_box[0] + body_box[2])
+                gy = float(body_box[3]) - 0.08 * bh
             hr = max(8, round(0.5 * max(float(head_box[2] - head_box[0]), float(head_box[3] - head_box[1]))))
+            bw = max(8.0, float(body_box[2] - body_box[0]))
+            posture = getattr(pose, "posture", None) if pose is not None else None
+            self._record_perspective_height(gy, bh)
+            self._update_auto_homography(gy, bh, bw, posture)
+            scale_h = self._expected_height_at_y(gy, bh)
+            # Only apply metric Bird's-Eye View homography when user provides an explicit 4-point quad;
+            # auto-homography refines perspective depth scaling without distorting top-edge checkout queues.
+            bev_pt = (
+                _project_point_h(self._homography_mat, gx, gy)
+                if self._homography_mat is not None
+                else None
+            )
+            p_depth = depths_by_tid.get(tid) if depths_by_tid else None
 
             st = self._tracks.get(tid)
             if st is None:
                 st = _TrackQueueState(
-                    prev_hx=hx,
-                    prev_hy=hy,
+                    prev_hx=gx,
+                    prev_hy=gy,
                     prev_frame=frame_idx,
                     last_seen_frame=frame_idx,
+                    slow_sec=self.sec_per_step if instant_mode else 0.0,
                 )
                 self._tracks[tid] = st
+                if instant_mode:
+                    candidates.append(
+                        _QueueCandidate(
+                            tid=tid,
+                            hx=hx,
+                            hy=hy,
+                            gx=gx,
+                            gy=gy,
+                            hr=hr,
+                            bh=bh,
+                            scale_h=scale_h,
+                            slow_sec=st.slow_sec,
+                            queue_wait_sec=st.queue_wait_sec,
+                            bev_pt=bev_pt,
+                            depth=p_depth,
+                        )
+                    )
                 continue
 
             dt = max(self.sec_per_step, (frame_idx - st.prev_frame) * self.sec_per_step)
-            inst_speed_bh = math.hypot(hx - st.prev_hx, hy - st.prev_hy) / (bh * dt)
+            dx_g = gx - st.prev_hx
+            dy_g = gy - st.prev_hy
+            step_px = math.hypot(dx_g, dy_g)
+            inst_speed_bh = step_px / (scale_h * dt)
+            # Queue Flow-Direction Vector: reject shoppers actively walking AWAY from the checkout anchor
+            moving_away = False
+            if self.checkout_anchor is not None and inst_speed_bh >= 0.22 and step_px >= 4.0:
+                ax_px = float(self.checkout_anchor[0]) * self.frame_w
+                ay_px = float(self.checkout_anchor[1]) * self.frame_h
+                to_ax = ax_px - st.prev_hx
+                to_ay = ay_px - st.prev_hy
+                to_norm = math.hypot(to_ax, to_ay)
+                if to_norm >= 12.0:
+                    cos_to_anchor = (dx_g * to_ax + dy_g * to_ay) / (step_px * to_norm)
+                    if cos_to_anchor < -0.35:
+                        moving_away = True
             was_first_step = st.ema_speed_bh is None
             ema = (
                 inst_speed_bh
@@ -448,12 +665,12 @@ class DynamicQueueTracker:
                 else (_SPEED_EMA_PREV * st.ema_speed_bh + _SPEED_EMA_CURR * inst_speed_bh)
             )
             st.ema_speed_bh = ema
-            st.prev_hx = hx
-            st.prev_hy = hy
+            st.prev_hx = gx
+            st.prev_hy = gy
             st.prev_frame = frame_idx
             st.last_seen_frame = frame_idx
 
-            is_slow = inst_speed_bh <= _MAX_QUEUE_INST_SPEED_BH and ema <= max_speed_bh
+            is_slow = (not moving_away) and inst_speed_bh <= _MAX_QUEUE_INST_SPEED_BH and ema <= max_speed_bh
             if is_slow:
                 bonus = self.sec_per_step if was_first_step else 0.0
                 st.slow_sec += self.sec_per_step + bonus
@@ -462,16 +679,21 @@ class DynamicQueueTracker:
             else:
                 st.slow_sec = max(0.0, st.slow_sec - self.sec_per_step)
 
-            if is_slow and st.slow_sec >= min_dwell:
+            if (is_slow and st.slow_sec >= min_dwell) or instant_mode:
                 candidates.append(
                     _QueueCandidate(
                         tid=tid,
                         hx=hx,
                         hy=hy,
+                        gx=gx,
+                        gy=gy,
                         hr=hr,
                         bh=bh,
+                        scale_h=scale_h,
                         slow_sec=st.slow_sec,
                         queue_wait_sec=st.queue_wait_sec,
+                        bev_pt=bev_pt,
+                        depth=p_depth,
                     )
                 )
 
@@ -486,9 +708,22 @@ class DynamicQueueTracker:
             return []
 
         ax, ay = float(anchor_px[0]), float(anchor_px[1])
-        anchor_dists = [
-            math.hypot(c.hx - ax, c.hy - ay) / max(24.0, c.bh) for c in candidates
-        ]
+        anchor_bev = (
+            _project_point_h(self._homography_mat, ax, ay)
+            if self._homography_mat is not None
+            else None
+        )
+        anchor_dists = []
+        for c in candidates:
+            if anchor_bev is not None and c.bev_pt is not None:
+                anchor_dists.append(
+                    math.hypot(c.bev_pt[0] - anchor_bev[0], c.bev_pt[1] - anchor_bev[1]) / 0.28
+                )
+            else:
+                anchor_dists.append(
+                    min(math.hypot(c.gx - ax, c.gy - ay), math.hypot(c.hx - ax, c.hy - ay))
+                    / max(28.0, c.scale_h)
+                )
         seeds = [i for i, d in enumerate(anchor_dists) if d <= _ANCHOR_SEED_DIST_BH]
         if not seeds:
             nearest_idx = min(range(len(candidates)), key=lambda i: anchor_dists[i])
@@ -497,20 +732,42 @@ class DynamicQueueTracker:
         if not seeds:
             return []
 
+        # Directional Queue Corridor Pruning:
+        # Cap maximum reach from checkout anchor (~3.2 body-heights) and prevent distant aisle jumps.
+        max_anchor_reach = max(3.0, self.queue_distance_norm * 3.4)
         dist_mat, adj = _build_adj_matrix(candidates, self.queue_distance_norm)
         visited: set[int] = set(seeds)
         q: deque[int] = deque(seeds)
         while q:
             u = q.popleft()
             for v in adj[u]:
-                if v not in visited:
+                if v not in visited and anchor_dists[v] <= max_anchor_reach:
                     visited.add(v)
                     q.append(v)
 
         head_idx = min(visited, key=lambda i: (anchor_dists[i], -candidates[i].queue_wait_sec))
         tie_key = {i: anchor_dists[i] for i in visited}
-        ordered_indices = _order_greedy_polyline(list(visited), head_idx, dist_mat, tie_key)
-        return [[candidates[i] for i in ordered_indices]]
+        raw_ordered = _order_greedy_polyline(list(visited), head_idx, dist_mat, tie_key)
+
+        # Prune any trailing jump whose direct step exceeds 1.15 * queue_distance_norm or U-turns >115 deg
+        pruned: list[int] = [raw_ordered[0]]
+        for idx in raw_ordered[1:]:
+            prev_i = pruned[-1]
+            step_d = float(dist_mat[prev_i, idx])
+            if step_d > self.queue_distance_norm * 1.15:
+                continue
+            if len(pruned) >= 2 and step_d > 0.65:
+                p0, p1, p2 = candidates[pruned[-2]], candidates[prev_i], candidates[idx]
+                v1x, v1y = p1.gx - p0.gx, p1.gy - p0.gy
+                v2x, v2y = p2.gx - p1.gx, p2.gy - p1.gy
+                n1, n2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+                if n1 > 8.0 and n2 > 8.0:
+                    cos_a = (v1x * v2x + v1y * v2y) / (n1 * n2)
+                    if cos_a < -0.42:
+                        continue
+            pruned.append(idx)
+
+        return [[candidates[i] for i in pruned]]
 
     def _cluster_auto_dbscan(
         self, candidates: list[_QueueCandidate]

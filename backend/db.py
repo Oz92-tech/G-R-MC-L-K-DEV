@@ -11,23 +11,29 @@ from typing import Any
 
 def default_settings() -> dict[str, Any]:
     return {
-        "conf_threshold": 0.32,
+        "conf_threshold": 0.28,
         "service_wait_alert_sec": 180.0,
         "min_session_for_clean_sec": 45.0,
-        "occupy_debounce_sec": 2.0,
-        "vacate_debounce_sec": 3.0,
+        "occupy_debounce_sec": 0.8,
+        "vacate_debounce_sec": 2.5,
         "expected_table_dwell_sec": 1800.0,
         "queue_wait_alert_sec": 90.0,
         "queue_abandon_min_sec": 20.0,
-        "browse_min_sec": 4.0,
-        "browse_max_speed_norm": 0.08,
+        "browse_min_sec": 0.8,
+        "browse_max_speed_norm": 0.12,
         "tracking_anchor": "head",
         "dynamic_queue_enabled": True,
-        "queue_distance_norm": 0.58,
+        "queue_distance_norm": 0.95,
         "checkout_anchor": None,
+        "homography_quad": None,
+        "pose_enabled": True,
+        "sahi_enabled": True,
+        "depth_enabled": True,
         "sensor_fusion_enabled": True,
+        "video_scan_mode": "full",
+        "alert_webhook_url": "",
         "analysis_fps": 0.0,
-        "long_video_samples": 160,
+        "long_video_samples": 3600,
     }
 
 
@@ -76,6 +82,37 @@ def init_db(db_path: Path) -> None:
                 quantity INTEGER NOT NULL,
                 unit_price_try REAL NOT NULL,
                 total_try REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS camera_memory (
+                camera_id TEXT PRIMARY KEY,
+                memory_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS analysis_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                camera_id TEXT NOT NULL,
+                camera_name TEXT NOT NULL,
+                profile TEXT NOT NULL,
+                video_duration_sec REAL NOT NULL,
+                scan_mode TEXT NOT NULL,
+                processed_frames INTEGER NOT NULL,
+                unique_visitors INTEGER NOT NULL,
+                peak_occupancy INTEGER NOT NULL,
+                avg_dwell_sec REAL NOT NULL,
+                peak_queue INTEGER NOT NULL,
+                door_entries INTEGER NOT NULL,
+                door_exits INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS alerts_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                camera_id TEXT NOT NULL,
+                severity TEXT NOT NULL,
+                category TEXT NOT NULL,
+                title TEXT NOT NULL,
+                detail TEXT NOT NULL,
+                timestamp_label TEXT NOT NULL,
+                created_at TEXT NOT NULL
             );
             """
         )
@@ -320,3 +357,158 @@ def count_pos_transactions(db_path: Path) -> int:
     with sqlite3.connect(db_path) as conn:
         row = conn.execute("SELECT COUNT(*) FROM pos_transactions").fetchone()
     return int(row[0]) if row else 0
+
+
+def get_camera_memory(db_path: Path, camera_id: str) -> dict[str, Any] | None:
+    with sqlite3.connect(db_path) as conn:
+        row = conn.execute(
+            "SELECT memory_json FROM camera_memory WHERE camera_id = ?",
+            (camera_id,),
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def save_camera_memory(db_path: Path, camera_id: str, memory: dict[str, Any]) -> None:
+    now = datetime.now(UTC).isoformat()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO camera_memory (camera_id, memory_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(camera_id) DO UPDATE SET
+                memory_json=excluded.memory_json,
+                updated_at=excluded.updated_at
+            """,
+            (camera_id, json.dumps(memory, ensure_ascii=False), now),
+        )
+
+
+def insert_analysis_history(db_path: Path, rec: dict[str, Any]) -> None:
+    now = datetime.now(UTC).isoformat()
+    with sqlite3.connect(db_path) as conn:
+        conn.execute(
+            """
+            INSERT INTO analysis_history
+                (camera_id, camera_name, profile, video_duration_sec, scan_mode,
+                 processed_frames, unique_visitors, peak_occupancy, avg_dwell_sec,
+                 peak_queue, door_entries, door_exits, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                str(rec["camera_id"]),
+                str(rec.get("camera_name", rec["camera_id"])),
+                str(rec.get("profile", "cafe")),
+                float(rec.get("video_duration_sec", 0.0)),
+                str(rec.get("scan_mode", "full")),
+                int(rec.get("processed_frames", 0)),
+                int(rec.get("unique_visitors", 0)),
+                int(rec.get("peak_occupancy", 0)),
+                float(rec.get("avg_dwell_sec", 0.0)),
+                int(rec.get("peak_queue", 0)),
+                int(rec.get("door_entries", 0)),
+                int(rec.get("door_exits", 0)),
+                now,
+            ),
+        )
+
+
+def list_analysis_history(db_path: Path, camera_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    with sqlite3.connect(db_path) as conn:
+        if camera_id:
+            rows = conn.execute(
+                """
+                SELECT id, camera_id, camera_name, profile, video_duration_sec, scan_mode,
+                       processed_frames, unique_visitors, peak_occupancy, avg_dwell_sec,
+                       peak_queue, door_entries, door_exits, created_at
+                FROM analysis_history WHERE camera_id = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (camera_id, int(limit)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, camera_id, camera_name, profile, video_duration_sec, scan_mode,
+                       processed_frames, unique_visitors, peak_occupancy, avg_dwell_sec,
+                       peak_queue, door_entries, door_exits, created_at
+                FROM analysis_history ORDER BY id DESC LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+    return [
+        {
+            "id": int(r[0]),
+            "camera_id": r[1],
+            "camera_name": r[2],
+            "profile": r[3],
+            "video_duration_sec": float(r[4]),
+            "scan_mode": r[5],
+            "processed_frames": int(r[6]),
+            "unique_visitors": int(r[7]),
+            "peak_occupancy": int(r[8]),
+            "avg_dwell_sec": float(r[9]),
+            "peak_queue": int(r[10]),
+            "door_entries": int(r[11]),
+            "door_exits": int(r[12]),
+            "created_at": r[13],
+        }
+        for r in rows
+    ]
+
+
+def insert_alerts_history(db_path: Path, camera_id: str, alerts: list[dict[str, Any]]) -> None:
+    if not alerts:
+        return
+    now = datetime.now(UTC).isoformat()
+    with sqlite3.connect(db_path) as conn:
+        for a in alerts[:30]:
+            conn.execute(
+                """
+                INSERT INTO alerts_history
+                    (camera_id, severity, category, title, detail, timestamp_label, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    camera_id,
+                    str(a.get("severity", "info")),
+                    str(a.get("category", "Sistem")),
+                    str(a.get("title", "Uyari")),
+                    str(a.get("detail", "")),
+                    str(a.get("timestamp_label", "00:00")),
+                    now,
+                ),
+            )
+
+
+def list_alerts_history(db_path: Path, camera_id: str | None = None, limit: int = 100) -> list[dict[str, Any]]:
+    with sqlite3.connect(db_path) as conn:
+        if camera_id:
+            rows = conn.execute(
+                """
+                SELECT id, camera_id, severity, category, title, detail, timestamp_label, created_at
+                FROM alerts_history WHERE camera_id = ?
+                ORDER BY id DESC LIMIT ?
+                """,
+                (camera_id, int(limit)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, camera_id, severity, category, title, detail, timestamp_label, created_at
+                FROM alerts_history ORDER BY id DESC LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
+    return [
+        {
+            "id": int(r[0]),
+            "camera_id": r[1],
+            "severity": r[2],
+            "category": r[3],
+            "title": r[4],
+            "detail": r[5],
+            "timestamp_label": r[6],
+            "created_at": r[7],
+        }
+        for r in rows
+    ]

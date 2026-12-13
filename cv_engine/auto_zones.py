@@ -600,13 +600,21 @@ def _propose_cafe_zones(
     bg_cls: np.ndarray,
     sample_person_frames: Sequence[np.ndarray],
 ) -> tuple[list[dict[str, Any]], int, int, int, str]:
-    table_mask = np.isin(bg_cls, [_DINING_TABLE_CLASS_ID, _COUCH_CLASS_ID])
+    # Treat dining tables as primary table anchors; couches/banquettes act as seating companions
+    # (just like chairs) so a wall bench next to a table does not become a fake separate table!
+    table_mask = bg_cls == _DINING_TABLE_CLASS_ID
+    couch_mask = bg_cls == _COUCH_CLASS_ID
     chair_mask = bg_cls == _CHAIR_CLASS_ID
     person_mask = bg_cls == PERSON_CLASS_ID
 
     raw_tables = [bg_xyxy[i] for i in np.where(table_mask)[0]]
     raw_table_confs = [float(bg_conf[i]) for i in np.where(table_mask)[0]]
-    chair_boxes = [bg_xyxy[i] for i in np.where(chair_mask)[0]]
+    couch_boxes = [bg_xyxy[i] for i in np.where(couch_mask)[0]]
+    couch_confs = [float(bg_conf[i]) for i in np.where(couch_mask)[0]]
+    chair_boxes = [bg_xyxy[i] for i in np.where(chair_mask)[0]] + couch_boxes
+    if not raw_tables and couch_boxes:
+        raw_tables = couch_boxes
+        raw_table_confs = couch_confs
     bg_persons = [bg_xyxy[i] for i in np.where(person_mask)[0]]
     bg_person_confs = [float(bg_conf[i]) for i in np.where(person_mask)[0]]
 
@@ -628,12 +636,53 @@ def _propose_cafe_zones(
     tables = tables[:_MAX_AUTO_TABLES]
     expanded_tables = _expand_tables_with_chairs(tables, chair_boxes)
 
+    # Partition overlapping adjacent tables along their dominant separation axis (X or Y)
+    # so vertically stacked perspective tables or side-by-side tables do not overlap.
+    padded_boxes: list[np.ndarray] = []
+    for seating_box, has_chairs in expanded_tables:
+        x1, y1, x2, y2 = (float(seating_box[0]), float(seating_box[1]), float(seating_box[2]), float(seating_box[3]))
+        bw = max(1.0, x2 - x1)
+        bh = max(1.0, y2 - y1)
+        px = (0.08 if has_chairs else 0.18) * bw
+        py = (0.06 if has_chairs else 0.14) * bh
+        padded_boxes.append(
+            np.array(
+                [
+                    max(0.0, x1 - px),
+                    max(0.0, y1 - py),
+                    min(float(frame_w), x2 + px),
+                    min(float(frame_h), y2 + py),
+                ],
+                dtype=np.float32,
+            )
+        )
+
+    gap_px = 4.0
+    for i in range(len(padded_boxes)):
+        for j in range(i + 1, len(padded_boxes)):
+            a, b = padded_boxes[i], padded_boxes[j]
+            ix = min(float(a[2]), float(b[2])) - max(float(a[0]), float(b[0]))
+            iy = min(float(a[3]), float(b[3])) - max(float(a[1]), float(b[1]))
+            if ix <= 0.0 or iy <= 0.0:
+                continue
+            acx, acy = 0.5 * float(a[0] + a[2]), 0.5 * float(a[1] + a[3])
+            bcx, bcy = 0.5 * float(b[0] + b[2]), 0.5 * float(b[1] + b[3])
+            if abs(bcy - acy) >= abs(bcx - acx):
+                top, bot = (a, b) if acy <= bcy else (b, a)
+                mid_y = 0.5 * (float(top[3]) + float(bot[1]))
+                if mid_y - gap_px > float(top[1]) + 14.0 and mid_y + gap_px < float(bot[3]) - 14.0:
+                    top[3] = mid_y - gap_px
+                    bot[1] = mid_y + gap_px
+            else:
+                lft, rgt = (a, b) if acx <= bcx else (b, a)
+                mid_x = 0.5 * (float(lft[2]) + float(rgt[0]))
+                if mid_x - gap_px > float(lft[0]) + 14.0 and mid_x + gap_px < float(rgt[2]) - 14.0:
+                    lft[2] = mid_x - gap_px
+                    rgt[0] = mid_x + gap_px
+
     zones: list[dict[str, Any]] = []
-    for idx, (seating_box, has_chairs) in enumerate(expanded_tables, start=1):
-        if has_chairs:
-            poly = _box_to_norm_polygon(seating_box, frame_w, frame_h, pad_x=0.08, pad_y=0.08)
-        else:
-            poly = _box_to_norm_polygon(seating_box, frame_w, frame_h, pad_x=0.22, pad_y=0.16)
+    for idx, pbox in enumerate(padded_boxes, start=1):
+        poly = _box_to_norm_polygon(pbox, frame_w, frame_h, pad_x=0.0, pad_y=0.0)
         if poly is None:
             continue
         zones.append(
@@ -1044,26 +1093,34 @@ def discover_from_frames(
     sample_indices = sorted({round(float(x)) for x in np.linspace(0, len(resized) - 1, num=n_sample)})
     table_frame_boxes: list[list[np.ndarray]] = []
     table_frame_confs: list[list[float]] = []
+    couch_frame_boxes: list[list[np.ndarray]] = []
+    couch_frame_confs: list[list[float]] = []
     chair_frame_boxes: list[list[np.ndarray]] = []
     chair_frame_confs: list[list[float]] = []
     sample_person_frames: list[np.ndarray] = []
 
-    bg_t_mask = np.isin(bg_cls, [_DINING_TABLE_CLASS_ID, _COUCH_CLASS_ID])
+    bg_t_mask = (bg_cls == _DINING_TABLE_CLASS_ID) & (bg_conf >= 0.34)
+    bg_co_mask = bg_cls == _COUCH_CLASS_ID
     bg_c_mask = bg_cls == _CHAIR_CLASS_ID
     if len(resized) > 1:
         table_frame_boxes.append([bg_xyxy[i] for i in np.where(bg_t_mask)[0]])
         table_frame_confs.append([float(bg_conf[i]) for i in np.where(bg_t_mask)[0]])
+        couch_frame_boxes.append([bg_xyxy[i] for i in np.where(bg_co_mask)[0]])
+        couch_frame_confs.append([float(bg_conf[i]) for i in np.where(bg_co_mask)[0]])
         chair_frame_boxes.append([bg_xyxy[i] for i in np.where(bg_c_mask)[0]])
         chair_frame_confs.append([float(bg_conf[i]) for i in np.where(bg_c_mask)[0]])
 
     for si in sample_indices:
         f_enhanced = _enhance_calibration_frame(resized[si])
         xyxy, cf, cls_arr = detector.detect(f_enhanced, threshold=0.25)
-        t_idx = np.where(np.isin(cls_arr, [_DINING_TABLE_CLASS_ID, _COUCH_CLASS_ID]))[0]
+        t_idx = np.where((cls_arr == _DINING_TABLE_CLASS_ID) & (cf >= 0.34))[0]
+        co_idx = np.where(cls_arr == _COUCH_CLASS_ID)[0]
         c_idx = np.where(cls_arr == _CHAIR_CLASS_ID)[0]
         p_idx = np.where((cls_arr == PERSON_CLASS_ID) & (cf >= 0.30))[0]
         table_frame_boxes.append([xyxy[i] for i in t_idx])
         table_frame_confs.append([float(cf[i]) for i in t_idx])
+        couch_frame_boxes.append([xyxy[i] for i in co_idx])
+        couch_frame_confs.append([float(cf[i]) for i in co_idx])
         chair_frame_boxes.append([xyxy[i] for i in c_idx])
         chair_frame_confs.append([float(cf[i]) for i in c_idx])
         sample_person_frames.append(
@@ -1073,14 +1130,27 @@ def discover_from_frames(
         )
 
     min_v = 2 if len(table_frame_boxes) >= 2 else 1
+    min_v_table = max(3, len(table_frame_boxes) // 3) if len(table_frame_boxes) >= 6 else min_v
     voted_tables, voted_table_confs = _vote_persistent_boxes(
-        table_frame_boxes, table_frame_confs, min_votes=min_v, iou_thresh=0.30
+        table_frame_boxes, table_frame_confs, min_votes=min_v_table, iou_thresh=0.30
+    )
+    # Filter tiny split table shards (< 0.8% of frame area) that cause double-counted back tables
+    min_table_area = 0.008 * float(resized[0].shape[0] * resized[0].shape[1])
+    filtered_t: list[tuple[np.ndarray, float]] = [
+        (b, c)
+        for b, c in zip(voted_tables, voted_table_confs)
+        if float(max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])) >= min_table_area
+    ]
+    voted_tables = [x[0] for x in filtered_t]
+    voted_table_confs = [x[1] for x in filtered_t]
+    voted_couches, voted_couch_confs = _vote_persistent_boxes(
+        couch_frame_boxes, couch_frame_confs, min_votes=min_v, iou_thresh=0.30
     )
     voted_chairs, voted_chair_confs = _vote_persistent_boxes(
         chair_frame_boxes, chair_frame_confs, min_votes=min_v, iou_thresh=0.30
     )
 
-    # Keep static median-BG persons + temporally voted tables/chairs (eliminates single-frame noise)
+    # Keep static median-BG persons + temporally voted tables/couches/chairs (eliminates single-frame noise)
     bg_p_idx = np.where(bg_cls == PERSON_CLASS_ID)[0]
     merged_boxes: list[np.ndarray] = [bg_xyxy[i] for i in bg_p_idx]
     merged_confs: list[float] = [float(bg_conf[i]) for i in bg_p_idx]
@@ -1088,7 +1158,11 @@ def discover_from_frames(
     for b, c in zip(voted_tables, voted_table_confs):
         merged_boxes.append(b)
         merged_confs.append(c)
-        merged_cls.append(60)
+        merged_cls.append(_DINING_TABLE_CLASS_ID)
+    for b, c in zip(voted_couches, voted_couch_confs):
+        merged_boxes.append(b)
+        merged_confs.append(c)
+        merged_cls.append(_COUCH_CLASS_ID)
     for b, c in zip(voted_chairs, voted_chair_confs):
         merged_boxes.append(b)
         merged_confs.append(c)
@@ -1108,6 +1182,19 @@ def discover_from_frames(
         sample_person_frames=sample_person_frames,
         sampled_frames=len(resized),
     )
+
+    # Single-shot SAM 2.1 Tiny table contour refinement (cafe mode only, 0 MB VRAM during live run)
+    if mode.strip().lower() == "cafe" and res.get("zones"):
+        try:
+            from cv_engine.sam2_zones import refine_cafe_table_polygons_with_sam2
+
+            refined_zones, sam2_stats = refine_cafe_table_polygons_with_sam2(
+                median_bg, res["zones"]
+            )
+            res["zones"] = refined_zones
+            res.setdefault("stats", {}).update(sam2_stats)
+        except Exception:
+            pass
 
     # Check real discovery
     real_discovery = False
